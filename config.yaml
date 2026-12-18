@@ -266,7 +266,7 @@ alerts:
     use_tls: true
     username: "your@example.com"
     password: ""   # config.local.yaml 或环境变量 ALERTS_SMTP_PASSWORD / ALPHA_SMTP_PASSWORD
-    from_addr: "your@example.com"
+    from_addr: ""
     to_addrs: [alerts@example.com]
 
 # 本机国内网络：在 config.local.yaml 中设置 enabled: true 与代理地址（GitHub Actions 用 ALPHA_PROXY_ENABLED=false）
