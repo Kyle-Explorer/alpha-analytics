@@ -1,0 +1,12 @@
+# 新加坡轻量 VPS 覆盖示例 — 复制为 config.local.yaml 并按需修改
+# 机房在海外时通常无需代理；2GB 内存建议先关闭外出守护（Playwright 截屏）
+
+proxy:
+  enabled: false
+  use_env: false
+  http: ""
+  https: ""
+
+# 2GB 低配：截屏任务与看板同时跑容易 OOM；有 4GB 或确认内存充裕后再改为 true
+away_snapshot_report:
+  enabled: false

@@ -1,0 +1,21 @@
+# 安装: 把 /opt/alpha-analytics 改成你的项目路径，把 USER 改成部署用户
+# sudo cp deploy/alpha-analytics.service /etc/systemd/system/
+# sudo systemctl daemon-reload && sudo systemctl enable --now alpha-analytics
+
+[Unit]
+Description=Alpha Analytics (collector + dashboard)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=ubuntu
+WorkingDirectory=/opt/alpha-analytics
+Environment=ALPHA_STREAMLIT_ADDRESS=127.0.0.1
+ExecStart=/bin/bash /opt/alpha-analytics/start_all.sh
+ExecStop=/bin/bash /opt/alpha-analytics/stop_all.sh
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

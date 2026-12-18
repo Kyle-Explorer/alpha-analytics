@@ -1,0 +1,536 @@
+{
+  "title": "Alpha Analytics：start_all 后一轮采集如何写入 SQLite",
+  "layout": "flow",
+  "direction": "TB",
+  "rootDirection": "down",
+  "diagrams": [
+    {
+      "id": "module",
+      "title": "运行架构",
+      "short": "架构",
+      "kind": "module",
+      "direction": "TB"
+    },
+    {
+      "id": "flow",
+      "title": "采集一轮",
+      "short": "一轮",
+      "kind": "detail",
+      "direction": "TB"
+    }
+  ],
+  "groups": [
+    {
+      "id": "g_mod_boot",
+      "label": "本机启动",
+      "takeaway": "后台常驻",
+      "children": ["m_start", "m_sched"],
+      "color": "blue",
+      "style": "solid",
+      "direction": "LR",
+      "band": 1,
+      "diagram": "module",
+      "step": 1
+    },
+    {
+      "id": "g_mod_pipe",
+      "label": "采集管线",
+      "takeaway": "15min一轮",
+      "children": ["m_fetch", "m_api", "m_db"],
+      "color": "green",
+      "style": "solid",
+      "direction": "LR",
+      "band": 2,
+      "diagram": "module",
+      "step": 1
+    },
+    {
+      "id": "g_mod_read",
+      "label": "对外输出",
+      "takeaway": "只读展示",
+      "children": ["m_dash", "m_wd"],
+      "color": "violet",
+      "style": "solid",
+      "direction": "LR",
+      "band": 3,
+      "diagram": "module",
+      "step": 1
+    },
+    {
+      "id": "g_fl_kick",
+      "label": "启动周期",
+      "module": "m_sched",
+      "children": ["f_start", "f_cycle"],
+      "color": "blue",
+      "style": "solid",
+      "direction": "LR",
+      "band": 1,
+      "diagram": "flow",
+      "step": 1
+    },
+    {
+      "id": "g_fl_plan",
+      "label": "列表与选币",
+      "module": "m_fetch",
+      "children": ["f_sync", "f_pick"],
+      "color": "green",
+      "style": "solid",
+      "direction": "LR",
+      "band": 2,
+      "diagram": "flow",
+      "step": 1
+    },
+    {
+      "id": "g_fl_snap",
+      "label": "逐币快照",
+      "module": "m_api",
+      "children": ["f_http", "f_ins"],
+      "color": "yellow",
+      "style": "solid",
+      "direction": "LR",
+      "band": 3,
+      "diagram": "flow",
+      "step": 1
+    },
+    {
+      "id": "g_fl_ok",
+      "label": "正常收尾",
+      "module": "m_db",
+      "children": ["f_evt", "f_ok"],
+      "color": "green",
+      "style": "solid",
+      "direction": "LR",
+      "band": 5,
+      "diagram": "flow",
+      "step": 1
+    },
+    {
+      "id": "g_fl_abort",
+      "label": "熔断分支",
+      "module": "m_db",
+      "children": ["f_abort", "f_skip"],
+      "color": "red",
+      "style": "dashed",
+      "direction": "LR",
+      "band": 5,
+      "diagram": "flow",
+      "step": 1
+    }
+  ],
+  "nodes": [
+    {
+      "id": "m_start",
+      "label": "start_all.sh\n看板+采集+告警",
+      "shape": "rectangle",
+      "color": "blue",
+      "diagram": "module",
+      "step": 1,
+      "refs": [{ "code": "start_detached scheduler", "src": "start_all.sh:147" }]
+    },
+    {
+      "id": "m_sched",
+      "label": "scheduler.py\n每15分钟唤醒",
+      "shape": "rectangle",
+      "color": "blue",
+      "diagram": "module",
+      "step": 1,
+      "takeaway": "wake-safe",
+      "refs": [{ "code": "run_scheduler", "src": "collector/scheduler.py:70" }]
+    },
+    {
+      "id": "m_fetch",
+      "label": "fetch_snapshots\n单轮编排",
+      "shape": "rectangle",
+      "color": "green",
+      "diagram": "module",
+      "step": 1,
+      "refs": [{ "code": "fetch_snapshots", "src": "collector/fetch_snapshots.py:622" }]
+    },
+    {
+      "id": "m_api",
+      "label": "BinanceClient\n公开HTTP",
+      "shape": "rectangle",
+      "color": "green",
+      "diagram": "module",
+      "step": 1,
+      "refs": [{ "code": "BinanceClient", "src": "collector/client.py:48" }]
+    },
+    {
+      "id": "m_db",
+      "label": "SQLite\ntokens·snapshots",
+      "shape": "rectangle",
+      "color": "green",
+      "diagram": "module",
+      "step": 1,
+      "takeaway": "事实源",
+      "refs": [{ "code": "insert_snapshot", "src": "db/repositories/snapshots.py:77" }]
+    },
+    {
+      "id": "m_dash",
+      "label": "Streamlit\n:8501看板",
+      "shape": "rectangle",
+      "color": "violet",
+      "diagram": "module",
+      "step": 1,
+      "refs": [{ "code": "streamlit run", "src": "start_all.sh:132" }]
+    },
+    {
+      "id": "m_wd",
+      "label": "alerts.py\n静默邮件",
+      "shape": "rectangle",
+      "color": "violet",
+      "diagram": "module",
+      "step": 1,
+      "refs": [{ "code": "check_collector_health", "src": "collector/alerts.py:336" }]
+    },
+    {
+      "id": "f_start",
+      "label": "输入\nbash start_all",
+      "shape": "rectangle",
+      "color": "blue",
+      "diagram": "flow",
+      "step": 1
+    },
+    {
+      "id": "f_cycle",
+      "label": "run_collection\n_cycle",
+      "shape": "rectangle",
+      "color": "blue",
+      "diagram": "flow",
+      "step": 1,
+      "refs": [{ "code": "run_collection_cycle", "src": "collector/scheduler.py:31" }]
+    },
+    {
+      "id": "f_sync",
+      "label": "sync_token\n_list",
+      "shape": "rectangle",
+      "color": "green",
+      "diagram": "flow",
+      "step": 1,
+      "refs": [{ "code": "sync_token_list", "src": "collector/fetch_token_list.py:55" }]
+    },
+    {
+      "id": "f_pick",
+      "label": "select到期\n币due[]",
+      "shape": "rectangle",
+      "color": "green",
+      "diagram": "flow",
+      "step": 1,
+      "refs": [{ "code": "select_tokens_for_collection", "src": "collector/tier_manager.py:521" }]
+    },
+    {
+      "id": "f_http",
+      "label": "fetch_dyna\nmic_info",
+      "shape": "rectangle",
+      "color": "yellow",
+      "diagram": "flow",
+      "step": 1,
+      "refs": [{ "code": "fetch_dynamic_info", "src": "collector/client.py:48" }]
+    },
+    {
+      "id": "f_ins",
+      "label": "insert\n_snapshot",
+      "shape": "rectangle",
+      "color": "yellow",
+      "diagram": "flow",
+      "step": 1,
+      "refs": [{ "code": "build_snapshot", "src": "collector/fetch_snapshots.py:152" }]
+    },
+    {
+      "id": "f_gate",
+      "label": "连续失败\n≥20?",
+      "shape": "diamond",
+      "color": "red",
+      "diagram": "flow",
+      "step": 1,
+      "takeaway": "本轮闸门",
+      "refs": [{ "code": "evaluate_cycle_abort", "src": "collector/fetch_snapshots.py:41" }]
+    },
+    {
+      "id": "f_evt",
+      "label": "事件+收割\n评分",
+      "shape": "rectangle",
+      "color": "green",
+      "diagram": "flow",
+      "step": 1,
+      "refs": [{ "code": "run_event_detection", "src": "events/detect_changes.py:76" }]
+    },
+    {
+      "id": "f_ok",
+      "label": "record_\ncollector_ok",
+      "shape": "rectangle",
+      "color": "green",
+      "diagram": "flow",
+      "step": 1,
+      "refs": [{ "code": "record_collector_success", "src": "collector/alerts.py:123" }]
+    },
+    {
+      "id": "f_abort",
+      "label": "record_\ncollector_abort",
+      "shape": "rectangle",
+      "color": "red",
+      "diagram": "flow",
+      "step": 1,
+      "refs": [{ "code": "record_collector_abort", "src": "collector/alerts.py:141" }]
+    },
+    {
+      "id": "f_skip",
+      "label": "跳过事件\n与评分",
+      "shape": "rectangle",
+      "color": "red",
+      "diagram": "flow",
+      "step": 1,
+      "refs": [{ "code": "return count", "src": "collector/fetch_snapshots.py:910" }]
+    }
+  ],
+  "edges": [
+    {
+      "id": "me_boot_sched",
+      "from": "m_start",
+      "to": "m_sched",
+      "label": "fork",
+      "diagram": "module",
+      "step": 1,
+      "color": "blue"
+    },
+    {
+      "id": "me_sched_fetch",
+      "from": "m_sched",
+      "to": "m_fetch",
+      "label": "每轮调用",
+      "diagram": "module",
+      "step": 1,
+      "color": "green"
+    },
+    {
+      "id": "me_fetch_api",
+      "from": "m_fetch",
+      "to": "m_api",
+      "label": "HTTP",
+      "diagram": "module",
+      "step": 1,
+      "color": "green"
+    },
+    {
+      "id": "me_fetch_db",
+      "from": "m_fetch",
+      "to": "m_db",
+      "label": "写入",
+      "diagram": "module",
+      "step": 1,
+      "color": "green"
+    },
+    {
+      "id": "me_db_dash",
+      "from": "m_db",
+      "to": "m_dash",
+      "label": "只读查询",
+      "diagram": "module",
+      "step": 1,
+      "color": "violet"
+    },
+    {
+      "id": "me_db_wd",
+      "from": "m_db",
+      "to": "m_wd",
+      "label": "last_success",
+      "diagram": "module",
+      "step": 1,
+      "color": "violet"
+    },
+    {
+      "id": "fe_start_cycle",
+      "from": "f_start",
+      "to": "f_cycle",
+      "diagram": "flow",
+      "step": 1,
+      "color": "blue"
+    },
+    {
+      "id": "fe_cycle_sync",
+      "from": "f_cycle",
+      "to": "f_sync",
+      "diagram": "flow",
+      "step": 1,
+      "color": "green"
+    },
+    {
+      "id": "fe_sync_pick",
+      "from": "f_sync",
+      "to": "f_pick",
+      "diagram": "flow",
+      "step": 1,
+      "color": "green"
+    },
+    {
+      "id": "fe_pick_http",
+      "from": "f_pick",
+      "to": "f_http",
+      "label": "due>0",
+      "diagram": "flow",
+      "step": 1,
+      "color": "yellow"
+    },
+    {
+      "id": "fe_http_ins",
+      "from": "f_http",
+      "to": "f_ins",
+      "diagram": "flow",
+      "step": 1,
+      "color": "yellow"
+    },
+    {
+      "id": "fe_ins_gate",
+      "from": "f_ins",
+      "to": "f_gate",
+      "label": "每币检查",
+      "diagram": "flow",
+      "step": 1,
+      "color": "red"
+    },
+    {
+      "id": "fe_gate_evt",
+      "from": "f_gate",
+      "to": "f_evt",
+      "label": "否",
+      "diagram": "flow",
+      "step": 1,
+      "color": "green"
+    },
+    {
+      "id": "fe_evt_ok",
+      "from": "f_evt",
+      "to": "f_ok",
+      "diagram": "flow",
+      "step": 1,
+      "color": "green"
+    },
+    {
+      "id": "fe_gate_abort",
+      "from": "f_gate",
+      "to": "f_abort",
+      "label": "是",
+      "diagram": "flow",
+      "step": 1,
+      "color": "red"
+    },
+    {
+      "id": "fe_abort_skip",
+      "from": "f_abort",
+      "to": "f_skip",
+      "diagram": "flow",
+      "step": 1,
+      "color": "red"
+    },
+    {
+      "id": "fe_loop_token",
+      "from": "f_gate",
+      "to": "f_http",
+      "label": "下一币",
+      "diagram": "flow",
+      "step": 1,
+      "color": "yellow",
+      "style": "dashed",
+      "back": true
+    }
+  ],
+  "glossary": {
+    "due": {
+      "title": "due[] 到期代币",
+      "md": "分级模式下 `is_due_for_collection` 为真的代币；bootstrap 前 7 天则近似全量。追踪对象：本轮要写入 `snapshots` 的 token 行。"
+    },
+    "abort": {
+      "title": "evaluate_cycle_abort",
+      "md": "连续失败 ≥ `abort_consecutive_failures`（默认 20）、单轮超时或错误率过高时提前结束 token 循环，并跳过事件/评分。"
+    }
+  },
+  "steps": [
+    {
+      "id": 1,
+      "kind": "module",
+      "diagram": "module",
+      "title": "start_all 拉起常驻采集，SQLite 为看板与告警的事实源",
+      "narration": "固定场景：本机已 `bash setup.sh`，代理可用，执行 **`bash start_all.sh`**。追踪对象为本轮采集产生的 **`snapshots` 行** 与 `app_meta.collector_last_success`。\n\n不变量：**scheduler 进程不随单轮失败退出**，约每 15 分钟再次调用 `fetch_snapshots`。",
+      "analysis": "看板与采集同进程组启动，但数据耦合仅通过 SQLite 文件；适合迁云时把 scheduler 与 Streamlit 拆到同一 VPS。",
+      "focus": ["g_mod_boot", "g_mod_pipe", "g_mod_read"],
+      "points": [
+        {
+          "id": "mod_boot",
+          "title": "start_all 后台 fork scheduler 与 Streamlit",
+          "text": "[start_all.sh](node:m_start) 通过 `start_detached` 启动 [scheduler.py](node:m_sched)（macOS 可选 caffeinate）以及 :8501 [看板](node:m_dash)。",
+          "focus": ["m_start", "m_sched", "m_dash", "me_boot_sched"]
+        },
+        {
+          "id": "mod_pipe",
+          "title": "scheduler 每轮把 Binance 数据写入 SQLite",
+          "text": "[scheduler](node:m_sched) 调用 [fetch_snapshots](node:m_fetch)，经 [BinanceClient](node:m_api) 拉公开接口，落库 [SQLite](node:m_db)。[watchdog](node:m_wd) 读 `collector_last_success` 判断静默。",
+          "focus": ["m_sched", "m_fetch", "m_api", "m_db", "m_wd", "me_sched_fetch", "me_fetch_db", "me_db_wd"]
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "detail",
+      "diagram": "flow",
+      "title": "分级模式下：同步列表 → 仅 due 币 → 写快照 → 事件与评分",
+      "narration": "初始状态：`bootstrap=false`（安装满 7 天后），某 tier-1 币 `last_collected_at` 已过期。本轮 **due>0**，代理正常，熔断未触发。",
+      "analysis": "列表同步发生在拉快照之前，保证 `tokens` 与 Alpha 官方列表一致；评分只在整轮 token 循环**未熔断**时运行。",
+      "focus": ["g_fl_kick", "g_fl_plan", "g_fl_snap", "g_fl_ok"],
+      "points": [
+        {
+          "id": "fl_overview_pos",
+          "role": "overview",
+          "diagram": "module",
+          "title": "在架构图中的位置：scheduler → fetch → DB",
+          "text": "展开 [scheduler](node:m_sched) 到 [fetch_snapshots](node:m_fetch) 再进入 [SQLite](node:m_db) 的单轮路径。",
+          "focus": ["m_sched", "m_fetch", "m_db", "me_sched_fetch", "me_fetch_db"]
+        },
+        {
+          "id": "fl_happy",
+          "title": "到期币拉 Dynamic Info 并 insert_snapshot，再跑评分",
+          "text": "三步：① [sync](node:f_sync) 更新 `tokens`；② [select](node:f_pick) 得到 [due](term:due) 列表；③ 每币 [HTTP](node:f_http)→[写库](node:f_ins)，全部完成后 [事件+评分](node:f_evt)→[成功标记](node:f_ok)。",
+          "focus": ["f_sync", "f_pick", "f_http", "f_ins", "f_gate", "f_evt", "f_ok"],
+          "frames": [
+            {
+              "id": "fr_sync_pick",
+              "title": "同步 Alpha 列表并筛到期币",
+              "text": "[run_collection_cycle](node:f_cycle) 进入 [sync_token_list](node:f_sync)，再 [select_tokens_for_collection](node:f_pick)：非 bootstrap 时跳过未到期的币，**尚未**请求 Dynamic API。",
+              "focus": ["f_cycle", "f_sync", "f_pick", "fe_cycle_sync", "fe_sync_pick"],
+              "anchor": "f_pick"
+            },
+            {
+              "id": "fr_write_score",
+              "title": "写 snapshots 后链路事件检测与收割分",
+              "text": "[熔断?](node:f_gate) 为否时进入 [事件+收割评分](node:f_evt)，看板读到的 `captured_at` 更新；scheduler 侧 [record_collector_success](node:f_ok)（当 count>0）。",
+              "focus": ["f_gate", "f_evt", "f_ok", "fe_gate_evt", "fe_evt_ok"],
+              "anchor": "f_evt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "kind": "detail",
+      "diagram": "flow",
+      "title": "改一个条件：连续 API 失败触发熔断，画面停在「跳过评分」",
+      "narration": "与上一步相同输入，但代理抖动：单币拉取连续失败，`consecutive_failures` 达到 **20**（默认 `abort_consecutive_failures`）。",
+      "analysis": "已写入的部分 snapshots **保留**；本轮不再运行 `run_event_detection` / `score_all_tokens`，避免基于半截数据更新策略榜。scheduler 仍存活，15 分钟后重试。",
+      "focus": ["f_gate", "g_fl_abort", "fe_gate_abort"],
+      "points": [
+        {
+          "id": "fl_abort_path",
+          "title": "evaluate_cycle_abort 为真 → 记录 abort 并 return",
+          "text": "[熔断?](node:f_gate) 走「是」→ [record_collector_abort](node:f_abort) → [跳过事件与评分](node:f_skip)。画面上策略分与事件表**不变**；日志出现 `aborted: consecutive_failures`。",
+          "focus": ["f_ins", "f_gate", "f_abort", "f_skip", "fe_ins_gate", "fe_gate_abort", "fe_abort_skip"]
+        },
+        {
+          "id": "fl_invariant",
+          "title": "不变量：仅本轮后半段被跳过",
+          "text": "与正常路径对比：不会执行 [事件+评分](node:f_evt)。`collector/scheduler.py` 进程仍在 `logs/collector.log` 等待下一周期——用户无需重新 `start_all`（除非进程被杀）。",
+          "focus": ["f_skip", "f_evt"]
+        }
+      ]
+    }
+  ]
+}

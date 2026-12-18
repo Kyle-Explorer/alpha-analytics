@@ -1,0 +1,9 @@
+STEP1:0
+=== OPG ===
+{'symbol': 'OPG', 'event_type': 'alpha_graduated_spot', 'event_time': '2026-06-12T22:59:33+08:00', 'title': 'OPG: Alpha 毕业上现货（离开 Alpha 列表）'}
+=== RE ===
+{'symbol': 'RE', 'event_type': 'alpha_graduated_spot', 'event_time': '2026-06-18T22:36:22+08:00', 'title': 'RE: Alpha 毕业上现货（离开 Alpha 列表）'}
+=== 币安人生 ===
+{'symbol': '币安人生', 'event_type': 'alpha_graduated_spot', 'event_time': '2026-06-17T08:25:56+08:00', 'title': '币安人生: Alpha 毕业上现货（离开 Alpha 列表）'}
+counts [<sqlite3.Row object at 0x100c702e0>]
+STEP2:0

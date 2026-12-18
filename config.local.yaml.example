@@ -1,0 +1,22 @@
+# 本地覆盖配置示例 — 复制为 config.local.yaml 并填写真实值（勿提交）
+
+alerts:
+  email:
+    username: "your@email.com"
+    password: "your-smtp-password-or-auth-code"
+    from_addr: "your@email.com"
+    to_addrs: [recipient@email.com]
+
+# 国内本机采集需代理时取消注释并填写
+proxy:
+  enabled: true
+  use_env: false
+  http: "http://"
+  https: "http://"
+
+# 环境变量（优先级更高，可选）：
+# export ALERTS_SMTP_PASSWORD="your-password"
+# export ALERTS_SMTP_USERNAME="your@email.com"
+# export ALPHA_SMTP_PASSWORD="your-password"
+# export TURSO_DATABASE_URL="libsql://..."
+# export TURSO_AUTH_TOKEN="..."

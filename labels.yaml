@@ -1,0 +1,133 @@
+# 表格列名中文映射 — 修改此文件即可改变看板表头显示
+# key 为数据库/API 字段名，value 为看板上显示的中文
+
+columns:
+  symbol: 代币
+  alpha_id: Alpha ID
+  name: 名称
+  top10_pct: 前十持仓占比(%)
+  holders: 持币地址数
+  price: 价格(USD)
+  percent_change_24h: 24h涨跌(%)
+  top10_change_24h: 24h前十占比变化(%)
+  mul_point: 积分倍数
+  has_futures: 已上合约
+  listing_cex: 已上现货
+  listing_time: 上线时间
+  alpha_listed_at: Alpha上线日期
+  spot_listed_at: 现货上线日期
+  futures_listed_at: 合约上线日期
+  captured_at: 采集时间
+  harvest_score: 收割评分
+  phase: 阶段
+  short_risk: 做空风险
+  tier: 采集等级
+  tier_locked: 等级锁定
+  collect_interval_minutes: 采集间隔(分钟)
+  source_type: 来源
+  is_manual: 手动添加
+  last_collected_at: 上次采集
+  dev_pct: 开发者占比(%)
+  smart_money_pct: 聪明钱占比(%)
+  kol_pct: KOL占比(%)
+  pro_pct: 专业投资者占比(%)
+  kol_holders: KOL持币地址数
+  kyc_holder_count: KYC持币地址数
+  liquidity: 流动性(USD)
+  volume_24h: 24h成交量(USD)
+  market_cap: 流通市值
+  fdv: 完全稀释市值
+  circulation_rate: 流通率(%)
+  funding_rate: 当前预估费率(%)
+  last_funding_rate: 上次实收费率(%)
+  funding_interval_hours: 当前资费间隔(小时)
+  futures_open_interest: 未平仓合约总价值
+  futures_ls_account_ratio: 合约人数多空比
+  futures_ls_position_ratio: 合约持仓量多空比
+  event_time: 事件时间
+  event_type: 事件类型
+  title: 说明
+  chain_id: 链ID
+  contract_address: 合约地址
+  probability_score: 合约概率分数
+  probability_level: 概率等级
+  volume_24h_rank_pct: 24h成交额排名(%)
+  volume_7d_median_rank_pct: 7日成交额中位排名(%)
+  hot_days_14d: 14日热度天数
+  holders_rank_pct: 持币地址排名(%)
+  volume_acceleration_14d: 14日成交额加速度
+  holders_growth_7d: 地址数7日增速(%)
+  price_momentum_score: 价格动量评分
+  volatility_score: 波动率评分
+  volume_7d_cv_score: 7日成交额CV评分
+  listing_age_score: 上线时间窗口评分
+  scored_at: 评分时间
+  spot_pair: 现货交易对
+  spot_source_kind: 现货来源
+  market_cap_rank: 市值排名
+  candidate_status: 入库状态
+  is_spot_only: Spot-only
+  skip_reason: 跳过原因
+
+enums:
+  phase:
+    accumulation: 控盘积累期
+    harvest: 空头收割期
+    distribution: 扩散出货期
+    unknown: 未知
+  has_futures:
+    1: 是
+    0: 否
+  listing_cex:
+    1: 是
+    0: 否
+  short_risk:
+    1: 禁止做空
+    0: ""
+  source_type:
+    alpha: Alpha
+    custom: 手动跟踪
+    spot_universe: 现货池
+  spot_source_kind:
+    market_cap_top200: 市值Top200
+    spot_listing_2026: 2026新上现货
+    pre_listing_announcement: 公告提前检测
+    new_listing_detected: 每日新上币
+  candidate_status:
+    pending: 待处理
+    linked: 已关联现有代币
+    ingested_full: 完整链上入库
+    ingested_spot_only: Spot-only入库
+    ingested: 已入库
+    skipped: 已跳过
+  is_spot_only:
+    1: 是
+    0: 否
+  tier:
+    0: "0级-手动高频(15m)"
+    1: "1级-重点(30m)"
+    2: "2级(1h)"
+    3: "3级(2h)"
+    4: "4级(4h)"
+    5: "5级(8h)"
+    6: "6级(1d)"
+    7: "7级(2d)"
+    8: "8级(3d)"
+    9: "9级(1周)"
+    10: "10级-已归档"
+  event_type:
+    mul_point_boost: 4倍积分
+    alpha_delisted: Alpha质量下架
+    alpha_graduated_spot: Alpha毕业上现货
+    spot_listed: 上现货
+    futures_listed: 上合约
+    tge_started: TGE
+    airdrop_live: 空投
+    control_maintained: 控盘维持
+    distribution_started: 出货信号
+    harvest_active: 收割活跃
+  probability_level:
+    very_high: 极高
+    high: 高
+    medium: 中
+    low: 低

@@ -1,0 +1,269 @@
+"""SQLite (local) and Turso (libSQL) connection backends with sqlite3-compatible API."""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+_TLS = threading.local()
+
+
+class DictRow:
+    """Row compatible with sqlite3.Row: index by int or column name."""
+
+    __slots__ = ("_keys", "_values")
+
+    def __init__(self, keys: Sequence[str], values: Sequence[Any]):
+        self._keys = tuple(keys)
+        self._values = tuple(values)
+
+    def __getitem__(self, key: int | str):
+        if isinstance(key, int):
+            return self._values[key]
+        idx = self._keys.index(key)
+        return self._values[idx]
+
+    def keys(self):
+        return self._keys
+
+    def __iter__(self):
+        return iter(self._values)
+
+    def __len__(self):
+        return len(self._values)
+
+
+class _CursorAdapter:
+    """sqlite3 / libsql cursor with dict rows and iteration (libsql cursors are not iterable)."""
+
+    def __init__(self, inner: Any, *, is_remote: bool):
+        self._inner = inner
+        self._remote = is_remote
+
+    @property
+    def lastrowid(self) -> int | None:
+        return getattr(self._inner, "lastrowid", None)
+
+    @property
+    def rowcount(self) -> int:
+        return int(getattr(self._inner, "rowcount", -1))
+
+    def _adapt(self, row: Any) -> Any:
+        if row is None:
+            return None
+        if hasattr(row, "keys"):
+            return row
+        desc = getattr(self._inner, "description", None) or []
+        keys = [col[0] for col in desc]
+        if keys and isinstance(row, (tuple, list)):
+            return DictRow(keys, row)
+        return row
+
+    def fetchone(self) -> Any:
+        return self._adapt(self._inner.fetchone())
+
+    def fetchall(self) -> list[Any]:
+        return [self._adapt(r) for r in self._inner.fetchall()]
+
+    def __iter__(self) -> Iterator[Any]:
+        if not self._remote:
+            for row in self._inner:
+                yield self._adapt(row)
+            return
+        while True:
+            row = self.fetchone()
+            if row is None:
+                break
+            yield row
+
+
+class SqliteConnectionWrapper:
+    """Thin wrapper so Turso and SQLite share commit/execute surface."""
+
+    def __init__(self, inner: Any, *, is_remote: bool):
+        self._inner = inner
+        self.is_remote = is_remote
+
+    def execute(self, sql: str, params: Sequence[Any] | None = None):
+        if params is None:
+            params = ()
+        cur = self._inner.execute(sql, params)
+        if not self.is_remote:
+            return cur
+        return _CursorAdapter(cur, is_remote=True)
+
+    def executemany(self, sql: str, params_seq: Sequence[Sequence[Any]]):
+        return self._inner.executemany(sql, params_seq)
+
+    def executescript(self, script: str) -> None:
+        self._inner.executescript(script)
+
+    def commit(self) -> None:
+        self._inner.commit()
+
+    def rollback(self) -> None:
+        self._inner.rollback()
+
+    def close(self) -> None:
+        self._inner.close()
+
+
+@dataclass
+class _ThreadConnState:
+    conn: SqliteConnectionWrapper | None = None
+    in_collection_cycle: bool = False
+
+
+def _tls_state() -> _ThreadConnState:
+    state = getattr(_TLS, "alpha_db", None)
+    if state is None:
+        state = _ThreadConnState()
+        _TLS.alpha_db = state
+    return state
+
+
+def turso_credentials_from_config(config: dict[str, Any]) -> tuple[str | None, str | None]:
+    db_cfg = config.get("database") or {}
+    url = (db_cfg.get("turso_url") or "").strip() or None
+    token = (db_cfg.get("turso_auth_token") or "").strip() or None
+    return url, token
+
+
+def _strip_wal_pragmas(script: str) -> str:
+    lines = []
+    for line in script.splitlines():
+        stripped = line.strip().upper()
+        if stripped.startswith("PRAGMA JOURNAL_MODE"):
+            continue
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _open_sqlite(db_path: Path) -> SqliteConnectionWrapper:
+    conn = sqlite3.connect(db_path, timeout=30, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=30000")
+    return SqliteConnectionWrapper(conn, is_remote=False)
+
+
+def _open_turso(url: str, auth_token: str) -> SqliteConnectionWrapper:
+    try:
+        import libsql_experimental as libsql  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError(
+            "Turso is configured but libsql-experimental is not installed. "
+            "Run: pip install libsql-experimental"
+        ) from exc
+    raw = libsql.connect(database=url, auth_token=auth_token)
+    return SqliteConnectionWrapper(raw, is_remote=True)
+
+
+def open_connection(
+    *,
+    db_path: Path,
+    turso_url: str | None,
+    turso_auth_token: str | None,
+) -> SqliteConnectionWrapper:
+    if turso_url and turso_auth_token:
+        return _open_turso(turso_url, turso_auth_token)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    return _open_sqlite(db_path)
+
+
+def schema_init_key(
+    db_path: Path,
+    turso_url: str | None,
+    turso_auth_token: str | None,
+) -> str:
+    if turso_url and turso_auth_token:
+        return f"turso:{turso_url}"
+    return str(db_path.resolve())
+
+
+def prepare_schema_script(script: str, *, is_remote: bool) -> str:
+    if is_remote:
+        return _strip_wal_pragmas(script)
+    return script
+
+
+@contextmanager
+def collection_cycle() -> Iterator[None]:
+    state = _tls_state()
+    if state.conn is not None:
+        try:
+            state.conn.close()
+        except Exception:
+            pass
+        state.conn = None
+    state.in_collection_cycle = True
+    try:
+        yield
+    finally:
+        state.in_collection_cycle = False
+        if state.conn is not None:
+            try:
+                state.conn.close()
+            except Exception:
+                pass
+            state.conn = None
+
+
+def reset_thread_connection_state() -> None:
+    """Test helper: drop thread-local DB reuse state."""
+    state = _tls_state()
+    if state.conn is not None:
+        try:
+            state.conn.close()
+        except Exception:
+            pass
+    state.conn = None
+    state.in_collection_cycle = False
+
+
+@contextmanager
+def managed_connection(
+    *,
+    db_path: Path,
+    turso_url: str | None,
+    turso_auth_token: str | None,
+) -> Iterator[SqliteConnectionWrapper]:
+    state = _tls_state()
+    if state.in_collection_cycle:
+        if state.conn is None:
+            state.conn = open_connection(
+                db_path=db_path,
+                turso_url=turso_url,
+                turso_auth_token=turso_auth_token,
+            )
+        conn = state.conn
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        return
+
+    conn = open_connection(
+        db_path=db_path,
+        turso_url=turso_url,
+        turso_auth_token=turso_auth_token,
+    )
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def is_turso_configured(turso_url: str | None, turso_auth_token: str | None) -> bool:
+    return bool(turso_url and turso_auth_token)

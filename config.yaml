@@ -1,0 +1,277 @@
+database:
+  path: data/alpha_analytics.db
+
+# 全工具统一使用 UTC+8（北京时间）存储与展示
+timezone: Asia/Shanghai
+
+collector:
+  # 调度器检查频率；实际取值 = min(本项, 各等级最小间隔)，0 级 15 分钟时需 <=15
+  scheduler_interval_minutes: 15
+  request_delay_seconds: 0.3
+  max_retries: 3
+  retry_backoff_seconds: 2
+  bootstrap_days: 7
+  # 单轮软超时（应 < scheduler_interval）；超时/高失败率提前 abort，避免锁死调度
+  cycle_timeout_minutes: 12
+  abort_consecutive_failures: 20
+  abort_error_rate: 0.6
+  abort_min_attempts: 30
+  request_timeout_seconds: 20
+
+filters:
+  exclude_stock: true
+  alpha_max_age_days: 180
+
+# 采集等级：0=手动高频  1=30m  2-9=递减低频  10=已归档不采集
+# 迁移后 tier_initial_redistribution_days 天对 2-9 级一次性自动划分；之后仅手动调整
+tier_quotas:
+  "1": 20
+
+tier_initial_redistribution_days: 7
+tier1_promote_from_pool: 20
+
+# 新 Alpha 入库后默认 1 级锁定采集 N 天，期满按 priority_score 落入 2-9
+alpha_new_token_tier1_days: 7
+
+tiers:
+  "0":
+    interval_minutes: 15
+    label: 手动高频
+  "1":
+    interval_hours: 0.5
+    label: 重点
+  "2":
+    interval_hours: 1
+    label: 关注
+  "3":
+    interval_hours: 2
+    label: 常规
+  "4":
+    interval_hours: 4
+    label: 中频
+  "5":
+    interval_hours: 8
+    label: 低频
+  "6":
+    interval_hours: 24
+    label: 日频
+  "7":
+    interval_hours: 48
+    label: 双日
+  "8":
+    interval_hours: 72
+    label: 三日
+  "9":
+    interval_hours: 168
+    label: 周频
+  "10":
+    interval_hours: null
+    label: 已归档
+
+strategy:
+  top10_min_pct: 95.0
+  top10_score_factor_min: 0.25
+  top10_stable_volatility_pct: 1.0
+  top10_drop_alert_pct: 2.0
+  top10_weekly_drop_alert_pct: 5.0
+  holders_weekly_surge_pct: 20.0
+  price_weekly_surge_pct: 100.0
+  funding_negative_alert_rate: -0.005
+  # 回测优化建议值（2026-06-28）：-0.0088 比 -0.01 收割榜命中率更高
+  funding_extreme_negative_rate: -0.0088
+  funding_harvest_interval_hours: 4
+  funding_one_hour_alert_rate: -0.005
+  # 合约持仓 / 多空比辅助信号（已上合约代币）
+  futures_oi_surge_pct: 30.0
+  futures_ls_account_high: 2.0
+  futures_ls_account_low: 0.5
+  futures_ls_position_high: 2.0
+  harvest_score:
+    stable_control_points: 30
+    top10_not_declining_points: 20
+    has_futures_points: 10
+    holder_stability_points: 10
+    price_momentum_max_points: 15
+    negative_funding_rate_multiplier: 1000
+    negative_funding_rate_cap: 20
+    funding_interval_bonus:
+      1: 15
+      2: 10
+      4: 6
+      8: 3
+    oi_bonus_divisor: 5
+    oi_bonus_cap: 12
+    ls_account_crowded_bonus: 8
+    ls_account_low_penalty: 4
+    ls_position_crowded_bonus: 6
+    funding_oi_ls_divergence_bonus: 5
+    mul_point_4x_bonus: 10
+    distribution_penalty_points: 40
+    holder_surge_penalty_points: 30
+
+watchlist: []
+
+# 回测：每日最多自动跑一次，结果写入 app_meta
+backtest:
+  min_interval_hours: 24
+  min_samples: 5
+
+# Futures Probability：未上合约代币 7 天内上合约候选排序
+futures_probability:
+  min_backtest_samples: 5
+  min_weight_optimize_samples: 20
+  hot_day_rank_pct_threshold: 80
+  level_thresholds:
+    very_high: 80
+    high: 65
+    medium: 45
+  default_weights:
+    S:
+      volume_24h_rank_pct: 22
+      volume_7d_median_rank_pct: 20
+      hot_days_14d: 18
+      holders_rank_pct: 16
+      volume_acceleration_14d: 16
+    A:
+      holders_growth_7d: 8
+      volatility_score: 8
+      listing_age_score: 6
+      volume_7d_cv_score: 6
+    B:
+      price_momentum_score: 4
+      alpha_rank_trend: 0
+      hot_sector: 0
+      binance_action_score: 4
+  penalties:
+    weak_price_momentum:
+      feature_threshold: 0.15
+      points: 5
+    extreme_volatility:
+      feature_threshold: 0.1
+      points: 3
+  bell_curves:
+    volume_cv:
+      low: 0.05
+      peak_start: 0.15
+      peak_end: 0.55
+      high: 1.5
+    listing_age:
+      low: 0
+      peak_start: 7
+      peak_end: 60
+      high: 240
+    price_momentum:
+      low: -80
+      peak_start: -20
+      peak_end: 80
+      high: 300
+    holders_growth:
+      low: -30
+      peak_start: 0
+      peak_end: 40
+      high: 200
+    volatility_rank:
+      low: 0
+      peak_start: 20
+      peak_end: 80
+      high: 200
+
+# 每日邮件日报（UTC+8 09:00 发送前一日 08:00–当日 08:00 摘要）
+daily_report:
+  enabled: true
+  send_time: "09:00"
+  day_boundary_hour: 8
+  max_items_per_section: 5
+  highlight_price_surge_pct: 20
+  highlight_price_crash_pct: 20
+  highlight_oi_change_pct: 30
+  fetch_binance_announcements: true
+  announcement_page_size: 50
+
+# 外出守护：每天两次邮件发送 0 级代币单币分析页 PNG 快照
+away_snapshot_report:
+  enabled: true
+  send_times: ["09:00", "21:00"]
+  dashboard_url: "http://localhost:8501"
+  screenshot_timeout_seconds: 45
+  page_settle_seconds: 3
+  crop_to_analysis_card: true
+  max_tokens_per_email: 20
+  retry_interval_minutes: 10
+  retry_window_hours: 8
+  max_attachments_per_batch: 6
+  max_batch_bytes: 8000000
+  retention_days: 7
+  min_png_width: 320
+  min_png_height: 400
+  missing_slot_grace_minutes: 20
+  pending_alert_hours: 2
+  viewport:
+    width: 1440
+    height: 3200
+
+# 现货采集池：市值 Top200 + 2026 新上现货 + 公告/每日新上币检测
+spot_universe:
+  enabled: true
+  market_cap_rank_limit: 200
+  collectible_limit: 200
+  auto_archive_excess: false
+  include_listing_year: 2026
+  detect_new_listings_daily: true
+  detect_announcements_ahead: true
+  market_cap_source: coingecko
+  only_if_binance_has_data: true
+  announcement_page_size: 100
+  # 现货分级：先全部 1 级高频采集 tier_bootstrap_days 天，之后按市值分组；Top20 永久锁定 1 级
+  tier_bootstrap_days: 7
+  top_tier_locked_count: 20
+
+# 笔记自动提醒（单币页写笔记 → 确认启用 → 采集后评估并发邮件）
+note_reminders:
+  enabled: true
+  default_change_window_hours: 2
+  default_cooldown_hours: 12
+  max_emails_per_cycle: 20
+  dashboard_url: "http://localhost:8501"
+
+# AHR999 宏观指标：直接读取 CoinGlass 历史日线，拐点人工确认
+ahr999:
+  enabled: true
+  source: coinglass
+  page_url: "https://www.coinglass.com/zh/pro/i/ahr999"
+  collect_daily_at: "08:10"
+  calibration:
+    enabled: false
+    max_abs_delta: 0.03
+    url: "https://www.coinglass.com/zh/pro/i/ahr999"
+  turning_points:
+    window_days: 60
+    low_threshold: 0.7
+    extreme_low_threshold: 0.45
+    high_threshold: 1.2
+
+# 采集器健康告警（邮箱）
+alerts:
+  enabled: true
+  max_silence_hours: 2
+  check_interval_minutes: 30
+  alert_cooldown_hours: 2
+  # Mac 休眠后调度器可能假死：进程在但无成功采集时自动拉起
+  auto_restart: true
+  restart_cooldown_hours: 1
+  restart_grace_minutes: 25
+  email:
+    smtp_host: smtp.qq.com
+    smtp_port: 587
+    use_tls: true
+    username: "your@example.com"
+    password: ""   # config.local.yaml 或环境变量 ALERTS_SMTP_PASSWORD / ALPHA_SMTP_PASSWORD
+    from_addr: "your@example.com"
+    to_addrs: [alerts@example.com]
+
+# 本机国内网络：在 config.local.yaml 中设置 enabled: true 与代理地址（GitHub Actions 用 ALPHA_PROXY_ENABLED=false）
+proxy:
+  enabled: false
+  use_env: false
+  http: ""
+  https: ""

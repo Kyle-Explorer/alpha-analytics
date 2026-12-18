@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import streamlit as st
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from collector.tier_manager import is_in_bootstrap
+from dashboard.bootstrap import init_db
+from dashboard.db_cache import db_cache_revision, db_path_str
+from dashboard.nav import apply_pending_navigation
+from dashboard.sidebar_chrome import inject_sidebar_chrome
+from dashboard.sidebar_nav import render_sidebar_nav, render_sidebar_options
+from dashboard.analysis_navigation import parse_analysis_jump_params
+from dashboard.token_labels import open_token_in_analysis
+from dashboard.tabs.ahr999_cycle import render_ahr999_cycle_tab
+from dashboard.tabs.alpha_leave import render_alpha_leave_reasons_tab
+from dashboard.tabs.analysis import render_analysis_tab
+from dashboard.tabs.futures_probability import render_futures_probability_tab
+from dashboard.tabs.manual_tokens import render_manual_tokens_tab
+from dashboard.tabs.overview import render_overview_tab
+from dashboard.tabs.recent_listings import render_recent_listings_tab
+from dashboard.tabs.spot_universe import render_spot_universe_tab
+from dashboard.tabs.strategy_boards import render_strategy_boards_tab
+from dashboard.tabs.tier_management import render_tier_management_tab
+from dashboard.tabs.watchlist import render_watchlist_tab
+
+
+def _apply_analysis_jump_from_query(db) -> None:
+    parsed = parse_analysis_jump_params(st.query_params)
+    if parsed is None:
+        return
+    token_id, symbol = parsed
+    st.query_params.clear()
+    open_token_in_analysis(db, token_id, symbol)
+
+
+def main() -> None:
+    st.set_page_config(
+        page_title="Crypto Analytics",
+        page_icon="📈",
+        layout="wide",
+        initial_sidebar_state="collapsed",
+    )
+    inject_sidebar_chrome()
+    db, config, labels = init_db()
+    _apply_analysis_jump_from_query(db)
+    strategy = config.get("strategy", {})
+    top10_min = strategy.get("top10_min_pct", 95.0)
+    phase_labels = (labels.get("enums") or {}).get("phase") or {}
+    tier_labels = (labels.get("enums") or {}).get("tier") or {}
+
+    page = apply_pending_navigation(st.session_state)
+
+    with st.sidebar:
+        render_sidebar_nav(page)
+        show_fdv = render_sidebar_options()
+
+    st.title("虚拟币数据分析")
+    st.caption("覆盖 Alpha 链上、Binance 现货、手动代币 — 分级采集与单币分析")
+
+    db_rev = db_cache_revision(db)
+    db_path = db_path_str(db)
+
+    with db.connect() as conn:
+        bootstrap = is_in_bootstrap(conn, db, config)
+        bootstrap_started = db.get_meta(conn, "bootstrap_started_at")
+
+    if bootstrap:
+        st.info(
+            f"当前处于 **全量采集期**（自 {bootstrap_started or '刚启动'} 起 7 天内），"
+            "用于建立分级基线。之后将按等级低频采集。"
+        )
+
+    if page == "数据概览":
+        render_overview_tab(
+            db,
+            labels,
+            db_rev=db_rev,
+            db_path=db_path,
+            top10_min=top10_min,
+            bootstrap=bootstrap,
+            show_fdv=show_fdv,
+            tier_labels=tier_labels,
+        )
+    elif page == "单币分析":
+        render_analysis_tab(
+            db,
+            config,
+            labels,
+            show_fdv=show_fdv,
+            phase_labels=phase_labels,
+            tier_labels=tier_labels,
+            strategy=strategy,
+        )
+    elif page == "最近新上":
+        render_recent_listings_tab(db, tier_labels)
+    elif page == "策略榜单":
+        render_strategy_boards_tab(db, config, labels, show_fdv=show_fdv, tier_labels=tier_labels)
+    elif page == "Watchlist":
+        render_watchlist_tab(db, tier_labels)
+    elif page == "手动代币":
+        render_manual_tokens_tab(
+            db, config, labels, show_fdv=show_fdv, tier_labels=tier_labels
+        )
+    elif page == "采集等级":
+        render_tier_management_tab(db, config, tier_labels)
+    elif page == "Futures Probability":
+        render_futures_probability_tab(
+            db, config, labels, show_fdv=show_fdv, tier_labels=tier_labels
+        )
+    elif page == "AHR999 周期":
+        render_ahr999_cycle_tab(db, config)
+    elif page == "Alpha 离开原因":
+        render_alpha_leave_reasons_tab(db)
+    elif page == "现货采集池":
+        render_spot_universe_tab(
+            db, config, labels, show_fdv=show_fdv, tier_labels=tier_labels
+        )
+
+
+if __name__ == "__main__":
+    main()
