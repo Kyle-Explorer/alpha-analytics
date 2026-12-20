@@ -31,7 +31,7 @@ from collector.tier_manager import (
     select_tokens_for_collection,
 )
 from db.backends import collection_cycle
-from db.models import Database, get_db, load_config, parse_float, parse_int
+from db.models import Database, get_db, is_serverless_mode, load_config, parse_float, parse_int
 from db.timezone import now_iso
 from events.detect_changes import run_event_detection
 from scorer.harvest_score import score_all_tokens
@@ -874,14 +874,19 @@ def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) 
                         )
                     auto_assign_tiers(conn, db, config)
                     db.backfill_listing_dates_from_snapshots(conn)
-                    lifecycle_stats = resolve_all_lifecycle_reasons(conn)
-                    if lifecycle_stats.get("total"):
+                    if not is_serverless_mode(config):
+                        lifecycle_stats = resolve_all_lifecycle_reasons(conn)
+                        if lifecycle_stats.get("total"):
+                            logger.info(
+                                "Lifecycle reasons: total=%s updated=%s manual=%s unverified=%s",
+                                lifecycle_stats["total"],
+                                lifecycle_stats["updated"],
+                                lifecycle_stats["manual"],
+                                lifecycle_stats["unverified"],
+                            )
+                    else:
                         logger.info(
-                            "Lifecycle reasons: total=%s updated=%s manual=%s unverified=%s",
-                            lifecycle_stats["total"],
-                            lifecycle_stats["updated"],
-                            lifecycle_stats["manual"],
-                            lifecycle_stats["unverified"],
+                            "Lifecycle reasons skipped (serverless); use collector/lifecycle_batch.py daily"
                         )
 
                 backfilled = backfill_latest_funding(db, config, client=client)
@@ -924,18 +929,23 @@ def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) 
             except Exception as exc:
                 logger.warning("Futures probability scoring skipped: %s", exc)
 
-            from scorer.backtest_runner import run_daily_backtests
+            if not is_serverless_mode(config):
+                from scorer.backtest_runner import run_daily_backtests
 
-            try:
-                bt = run_daily_backtests(config_path)
-                if bt.get("ran"):
-                    logger.info("Daily backtests ran: %s", ", ".join(bt["ran"]))
-            except Exception as exc:
-                logger.warning("Backtest skipped: %s", exc)
+                try:
+                    bt = run_daily_backtests(config_path)
+                    if bt.get("ran"):
+                        logger.info("Daily backtests ran: %s", ", ".join(bt["ran"]))
+                except Exception as exc:
+                    logger.warning("Backtest skipped: %s", exc)
 
-            from collector.note_reminders import run_note_reminders_safe
+                from collector.note_reminders import run_note_reminders_safe
 
-            run_note_reminders_safe(config_path)
+                run_note_reminders_safe(config_path)
+            else:
+                logger.info(
+                    "Daily backtests and note reminders skipped (serverless collect job)"
+                )
 
         logger.info("Captured %s snapshots (%s errors) at %s", count, errors, captured_at)
         return count

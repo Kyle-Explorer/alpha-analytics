@@ -17,7 +17,9 @@
 - 工作流：`.github/workflows/collect.yml`（每 30 分钟 `scheduler.py --once` + `alerts.py --check-only`）、`daily_report.yml`（北京时间 09:00 日报）。
 - 在仓库 Secrets 配置：`TURSO_DATABASE_URL`、`TURSO_AUTH_TOKEN`、以及 `ALPHA_SMTP_*`（或沿用 `ALERTS_SMTP_*` 于本机）。
 - Actions 环境变量：`ALPHA_PROXY_ENABLED=false`、`ALPHA_SERVERLESS=true`（已写入 workflow）。
-- 本机 `start_all.sh` **不会**自动读 `.env`；需要验收 Turso 时在终端 `set -a && source .env && set +a` 后再跑命令。
+- 本机若存在 **`.env`**，`start_all.sh` 会自动加载，看板与采集器连 **Turso**（与 Actions 同库）；删掉 `.env` 则退回本地 `data/alpha_analytics.db`。
+- 仅开看板且不跑 `start_all.sh` 时：`set -a && source .env && set +a` 后再 `streamlit run dashboard/app.py`。
+- 工作流：`collect.yml`（每 30min 采集）、`lifecycle.yml`（每日 lifecycle 推断）、`daily_report.yml`（每日 09:00 日报）。
 - 正式库迁移步骤（瘦身 + `turso db create --from-file`）：`bash scripts/migrate_to_turso.sh`
 
 ## VPS 部署要点

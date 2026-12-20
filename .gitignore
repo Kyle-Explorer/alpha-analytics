@@ -9,3 +9,4 @@ config.local.yaml
 .cursor/
 .env
 logs/
+.cmd_output.txt

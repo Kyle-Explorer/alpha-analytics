@@ -4,6 +4,15 @@ cd "$(dirname "$0")"
 
 mkdir -p logs
 
+# 存在 .env 时使用 Turso（与 GitHub Actions 同一库）；删除或改名 .env 则退回本地 SQLite
+if [[ -f .env ]]; then
+  set -a
+  # shellcheck source=/dev/null
+  source .env
+  set +a
+  echo "已加载 .env → 看板/采集连接 Turso 云端库"
+fi
+
 if [[ ! -d .venv ]]; then
   echo "未找到 .venv，请先运行: bash setup.sh"
   exit 1
