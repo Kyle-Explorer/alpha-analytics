@@ -105,6 +105,25 @@ bash stop_all.sh && bash start_all.sh
 
 `data/alpha_analytics.db` 会随快照增长。可定期备份；清理历史快照需自行 SQL（暂无内置归档命令）。
 
+## GitHub Actions 定时采集不出现
+
+**现象**：Actions 里 `Alpha collector` 只有手动的 `workflow_dispatch`，没有 `Alpha collector schedule` 的 `schedule` 事件。
+
+**原因**（平台侧常见）：
+
+- GitHub `schedule` 为尽力投递，`:00`/`:30` 等高负载时刻可能被**静默丢弃**（列表里完全没有记录）。
+- 默认分支上需**修改 cron 值**才能重新注册定时任务（见 `collect-trigger.yml`）。
+- 单轮采集可达 45–60 分钟，与 30 分钟节拍重叠时，并发组内只保留一个 pending，不应误认为「没调度」。
+
+**处理**：
+
+1. 确认 [Actions](https://github.com/Kyle-Explorer/alpha-analytics/actions) 中存在工作流 **Alpha collector schedule**（UTC `:17`/`:47`）。
+2. 手动验证链路：`bash scripts/trigger_cloud_collect.sh`（需本机 `gh auth login`）→ 应先后出现 schedule 的 dispatch 与 collector 运行。
+3. 若数小时内仍无任何 `schedule`：用外部 cron（如 [cron-job.org](https://cron-job.org)）每 30 分钟对同一仓库调用 `POST /repos/{owner}/{repo}/dispatches`（`event_type: alpha-collect`），或 `POST .../actions/workflows/collect-trigger.yml/dispatches`，PAT 需 `actions:write`。
+4. 长期仅依赖本机：在 Mac `crontab` 中定时执行 `scripts/trigger_cloud_collect.sh`（电脑需在线）。
+
+详见 [08-deployment.md](08-deployment.md)。
+
 ## 仍无法解决
 
 1. 收集 `logs/collector.log` 最近一轮 `[scheduler] Cycle` 段落
