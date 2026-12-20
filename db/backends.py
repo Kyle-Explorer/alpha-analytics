@@ -97,6 +97,8 @@ class SqliteConnectionWrapper:
     def execute(self, sql: str, params: Sequence[Any] | None = None):
         if params is None:
             params = ()
+        elif self.is_remote and not isinstance(params, tuple):
+            params = tuple(params)
         cur = self._inner.execute(sql, params)
         if not self.is_remote:
             return cur

@@ -4,8 +4,24 @@ from pathlib import Path
 
 import pytest
 
-from db.backends import DictRow, is_turso_configured, turso_credentials_from_config
+from db.backends import DictRow, SqliteConnectionWrapper, is_turso_configured, turso_credentials_from_config
 from db.models import Database, get_db, load_config
+
+
+def test_remote_execute_accepts_list_params():
+    seen: list[Any] = []
+
+    class _Inner:
+        def execute(self, sql, params):
+            seen.append(params)
+            return self
+
+        def fetchone(self):
+            return None
+
+    wrapper = SqliteConnectionWrapper(_Inner(), is_remote=True)
+    wrapper.execute("SELECT ?", [1])
+    assert seen == [(1,)]
 
 
 def test_dict_row_get():
