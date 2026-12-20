@@ -30,3 +30,32 @@ def test_due_tokens_never_collected_first(monkeypatch):
     due, stats = select_tokens_for_collection(None, _Db(), {}, bootstrap=False)
     assert [t["symbol"] for t in due] == ["AAA", "MMM", "ZZZ"]
     assert stats["due"] == 3
+
+
+def test_serverless_due_alpha_before_spot_only(monkeypatch):
+    from collector import tier_manager as tm
+
+    class _MixedDb:
+        def get_collectible_tokens(self, conn):
+            return [
+                _Token(
+                    id=1,
+                    symbol="SPOT",
+                    tier=1,
+                    last_collected_at=None,
+                    is_spot_only=1,
+                ),
+                _Token(
+                    id=2,
+                    symbol="ALPHA",
+                    tier=1,
+                    last_collected_at=None,
+                    is_spot_only=0,
+                ),
+            ]
+
+    monkeypatch.setattr(tm, "is_due_for_collection", lambda *_a, **_k: True)
+    due, _stats = select_tokens_for_collection(
+        None, _MixedDb(), {"runtime": {"serverless": True}}, bootstrap=False
+    )
+    assert [t["symbol"] for t in due] == ["ALPHA", "SPOT"]

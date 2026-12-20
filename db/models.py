@@ -102,6 +102,13 @@ def _apply_config_env_overrides(cfg: dict[str, Any]) -> dict[str, Any]:
     proxy_enabled = _env_bool("ALPHA_PROXY_ENABLED")
     if proxy_enabled is not None:
         cfg.setdefault("proxy", {})["enabled"] = proxy_enabled
+    proxy_http = os.environ.get("ALPHA_PROXY_HTTP", "").strip()
+    if proxy_http:
+        px = cfg.setdefault("proxy", {})
+        px["http"] = proxy_http
+        px["https"] = proxy_http
+        if proxy_enabled is None:
+            px["enabled"] = True
 
     serverless = _env_bool("ALPHA_SERVERLESS")
     if serverless is not None:

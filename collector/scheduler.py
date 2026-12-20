@@ -49,10 +49,15 @@ def run_collection_cycle(config_path: Path | None = None) -> int:
                 count,
             )
         else:
-            record_collector_failure(
-                RuntimeError("Cycle completed with 0 snapshots captured"),
-                config_path,
-            )
+            if status != "aborted":
+                record_collector_failure(
+                    RuntimeError("Cycle completed with 0 snapshots captured"),
+                    config_path,
+                )
+            else:
+                logger.warning(
+                    "Cycle captured=0 with aborted status preserved (reason in meta)"
+                )
         logger.info("Cycle done captured=%s elapsed=%.1fs", count, elapsed)
         return count
     except Exception as exc:

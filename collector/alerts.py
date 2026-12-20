@@ -361,11 +361,22 @@ def check_collector_health(
 
     if serverless:
         silence = _hours_since(last_success)
+        failure_newer = False
+        if last_failure:
+            fail_dt = parse_ts(last_failure)
+            succ_dt = parse_ts(last_success) if last_success else None
+            failure_newer = succ_dt is None or (
+                fail_dt is not None and fail_dt > succ_dt
+            )
         if silence is None:
             reasons.append("从未记录成功的采集周期（可能刚安装或未启动采集器）")
         elif silence >= max_silence:
             reasons.append(
                 f"已超过 {max_silence:g} 小时无成功采集（上次成功：{last_success or '无'}）"
+            )
+        if failure_newer and last_status in ("failed", "aborted"):
+            reasons.append(
+                f"最近采集周期未产出有效快照（状态={last_status}：{failure_msg[:200] or '无详情'}）"
             )
         if last_status == "aborted" and last_abort:
             try:

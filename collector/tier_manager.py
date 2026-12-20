@@ -530,20 +530,23 @@ def select_tokens_for_collection(
 
     if bootstrap:
         due = list(tokens)
-        stats["due"] = len(due)
-        return due, stats
+    else:
+        for token in tokens:
+            if is_due_for_collection(token, config):
+                due.append(token)
+            else:
+                stats["skipped"] += 1
 
-    for token in tokens:
-        if is_due_for_collection(token, config):
-            due.append(token)
-        else:
-            stats["skipped"] += 1
+    serverless = bool((config.get("runtime") or {}).get("serverless"))
 
     def _due_sort_key(row) -> tuple:
         last = parse_ts(row["last_collected_at"])
+        spot = _row_flag(row, "is_spot_only")
+        # GitHub US runners often get HTTP 451 on api.binance.com klines — Alpha web3 first.
+        head: tuple = (spot,) if serverless else ()
         if last is None:
-            return (0, 0.0, int(row["tier"] or 1), (row["symbol"] or ""))
-        return (1, last.timestamp(), int(row["tier"] or 1), (row["symbol"] or ""))
+            return head + (0, 0.0, int(row["tier"] or 1), (row["symbol"] or ""))
+        return head + (1, last.timestamp(), int(row["tier"] or 1), (row["symbol"] or ""))
 
     due.sort(key=_due_sort_key)
     stats["due"] = len(due)

@@ -45,6 +45,14 @@ DEFAULT_HEADERS = {
 }
 
 
+def is_binance_geo_block(exc: BaseException) -> bool:
+    """US/cloud IPs often get HTTP 451 from api.binance.com / fapi."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in {403, 451}
+    text = str(exc)
+    return "451" in text or "403 Forbidden" in text
+
+
 class BinanceClient:
     def __init__(self, config: dict[str, Any]):
         self.config = config
@@ -103,6 +111,8 @@ class BinanceClient:
         if isinstance(exc, httpx.HTTPStatusError):
             return exc.response.status_code in {400, 403, 404, 418, 451}
         return False
+
+    is_binance_geo_block = staticmethod(is_binance_geo_block)
 
     def spot_exchange_catalog_available(self) -> bool:
         """False when exchangeInfo failed (e.g. HTTP 451); do not treat as empty market."""
@@ -421,8 +431,9 @@ class BinanceClient:
                 onboard[sym] = int(raw) if raw not in (None, "") else 0
             self._spot_onboard_ms = onboard
         except Exception:
-            self._spot_onboard_ms = {}
-        return self._spot_onboard_ms
+            # Do not cache empty dict — callers cannot distinguish failure from no pairs.
+            pass
+        return self._spot_onboard_ms or {}
 
     def get_spot_onboard_iso(self, symbol: str) -> str | None:
         from db.models import onboard_ms_to_iso
@@ -570,7 +581,8 @@ class BinanceClient:
         *,
         include_settled_rate: bool = True,
     ) -> dict[str, Any]:
-        if not self.has_futures(symbol):
+        futures_flag = self.has_futures(symbol)
+        if futures_flag is not True:
             return {}
         fut_symbol = f"{symbol.upper()}USDT"
         premium = self.get_premium_for_symbol(fut_symbol)

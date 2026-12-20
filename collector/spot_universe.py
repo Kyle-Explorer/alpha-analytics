@@ -766,13 +766,20 @@ def sync_spot_universe(config_path=None) -> dict[str, int]:
             if item.get("symbol") or item.get("name")
         }
 
+        catalog_ok = client.spot_exchange_catalog_available()
         with db.connect() as conn:
-            stats["archived_invalid"] = cleanup_invalid_spot_pool_tokens(
-                conn,
-                db,
-                trading_pairs=trading_pairs,
-                pair_assets=spot_pair_assets,
-            )
+            if catalog_ok:
+                stats["archived_invalid"] = cleanup_invalid_spot_pool_tokens(
+                    conn,
+                    db,
+                    trading_pairs=trading_pairs,
+                    pair_assets=spot_pair_assets,
+                )
+            else:
+                print(
+                    "Warning: spot exchangeInfo unavailable; skipping invalid spot-pool cleanup",
+                    file=sys.stderr,
+                )
             rank_limit = int(cfg.get("market_cap_rank_limit", 200))
             if cfg.get("market_cap_source", "coingecko") == "coingecko":
                 for item in fetch_coingecko_top_market(config, limit=rank_limit):

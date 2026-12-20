@@ -11,7 +11,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from collector.alerts import record_collector_abort
-from collector.client import BinanceClient
+from collector.client import BinanceClient, is_binance_geo_block
 from collector.fetch_token_list import sync_token_list
 from collector.listing_dates import update_token_listing_dates
 from collector.log import get_logger
@@ -215,11 +215,19 @@ def enrich_graduated_with_spot_klines(
     conn,
 ) -> dict[str, Any]:
     """Refresh spot klines for graduated rows so charts can fall back without is_spot_only."""
-    trading_pairs = client.load_spot_trading_pairs() or set()
-    resolved = resolve_collectible_spot_pair(token_row, trading_pairs)
-    if not resolved:
+    catalog_ok = client.spot_exchange_catalog_available()
+    trading_pairs = client.load_spot_trading_pairs() if catalog_ok else set()
+    resolved = resolve_collectible_spot_pair(
+        token_row, trading_pairs, catalog_available=catalog_ok
+    )
+    if not resolved or not catalog_ok:
         return snapshot
-    klines = client.fetch_spot_klines(resolved, interval="1h", limit=500)
+    try:
+        klines = client.fetch_spot_klines(resolved, interval="1h", limit=500)
+    except Exception as exc:
+        if is_binance_geo_block(exc):
+            return snapshot
+        raise
     if not klines:
         return snapshot
     db.upsert_spot_klines(conn, int(token_row["id"]), klines, interval="1h")
@@ -673,6 +681,21 @@ def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) 
         with db.connect() as conn:
             bootstrap = is_in_bootstrap(conn, db, config)
             due_tokens, stats = select_tokens_for_collection(conn, db, config, bootstrap)
+            if is_serverless_mode(config) and not client.spot_exchange_catalog_available():
+                before = len(due_tokens)
+                due_tokens = [
+                    t for t in due_tokens if int(t["is_spot_only"] or 0) == 0
+                ]
+                deferred = before - len(due_tokens)
+                if deferred:
+                    logger.warning(
+                        "Serverless: deferring %s spot-only tokens "
+                        "(api.binance.com REST unavailable, e.g. HTTP 451)",
+                        deferred,
+                    )
+                    stats = dict(stats)
+                    stats["due"] = len(due_tokens)
+                    stats["deferred_spot_rest"] = deferred
             estimate = estimate_daily_api_calls(due_tokens, config)
 
         loop_start = time.monotonic()
@@ -746,6 +769,13 @@ def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) 
                         except SpotPairNotListed as exc:
                             logger.info("Skipped %s", exc)
                         except Exception as exc:
+                            if is_binance_geo_block(exc):
+                                logger.warning(
+                                    "Skipped spot-only %s (Binance REST geo block): %s",
+                                    token["symbol"],
+                                    exc,
+                                )
+                                continue
                             errors += 1
                             consecutive_failures += 1
                             logger.warning("Failed spot-only %s: %s", token["symbol"], exc)
@@ -843,8 +873,25 @@ def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) 
                                     exc,
                                 )
                                 continue
+                            except SpotPairNotListed as exc:
+                                logger.info("Skipped graduated spot fallback %s: %s", token["symbol"], exc)
+                                continue
                             except Exception as spot_exc:
+                                if is_binance_geo_block(spot_exc):
+                                    logger.warning(
+                                        "Skipped graduated spot fallback %s (geo block): %s",
+                                        token["symbol"],
+                                        spot_exc,
+                                    )
+                                    continue
                                 exc = spot_exc
+                        if is_binance_geo_block(exc):
+                            logger.warning(
+                                "Skipped %s after Binance REST geo block: %s",
+                                token["symbol"],
+                                exc,
+                            )
+                            continue
                         errors += 1
                         consecutive_failures += 1
                         logger.warning("Failed %s: %s", token["symbol"], exc)
