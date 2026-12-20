@@ -7,7 +7,7 @@ on:
 
 concurrency:
   group: alpha-collector
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   collect:
@@ -37,6 +37,7 @@ jobs:
           ALPHA_SMTP_TO: ${{ secrets.ALPHA_SMTP_TO }}
           ALPHA_PROXY_ENABLED: "false"
           ALPHA_SERVERLESS: "true"
+          ALPHA_CYCLE_TIMEOUT_MINUTES: "45"
         run: |
           python collector/scheduler.py --once
           python collector/alerts.py --check-only

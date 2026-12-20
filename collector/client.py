@@ -59,6 +59,7 @@ class BinanceClient:
         self._spot_onboard_ms: dict[str, int] | None = None
         self._spot_trading_pairs: set[str] | None = None
         self._spot_pair_assets: dict[str, dict[str, str]] | None = None
+        self._spot_exchange_info_ok: bool | None = None
         self._funding_intervals: dict[str, int] | None = None
         self._premium_index: dict[str, dict[str, Any]] | None = None
         proxy_cfg = config.get("proxy", {})
@@ -97,6 +98,18 @@ class BinanceClient:
     def close(self) -> None:
         self._client.close()
 
+    @staticmethod
+    def _non_retryable_http_error(exc: Exception) -> bool:
+        if isinstance(exc, httpx.HTTPStatusError):
+            return exc.response.status_code in {400, 403, 404, 418, 451}
+        return False
+
+    def spot_exchange_catalog_available(self) -> bool:
+        """False when exchangeInfo failed (e.g. HTTP 451); do not treat as empty market."""
+        if self._spot_exchange_info_ok is None:
+            self.load_spot_pair_assets()
+        return self._spot_exchange_info_ok is True
+
     def _request_json(self, method: str, url: str, **kwargs: Any) -> dict[str, Any]:
         last_error: Exception | None = None
         for attempt in range(self.max_retries):
@@ -116,8 +129,9 @@ class BinanceClient:
                 return payload
             except Exception as exc:
                 last_error = exc
-                if attempt + 1 < self.max_retries:
-                    time.sleep(self.retry_backoff * (attempt + 1))
+                if self._non_retryable_http_error(exc) or attempt + 1 >= self.max_retries:
+                    break
+                time.sleep(self.retry_backoff * (attempt + 1))
         raise RuntimeError(f"Request failed for {url}: {last_error}") from last_error
 
     def _request_futures_json(self, method: str, url: str, **kwargs: Any) -> Any:
@@ -132,8 +146,9 @@ class BinanceClient:
                 return payload
             except Exception as exc:
                 last_error = exc
-                if attempt + 1 < self.max_retries:
-                    time.sleep(self.retry_backoff * (attempt + 1))
+                if self._non_retryable_http_error(exc) or attempt + 1 >= self.max_retries:
+                    break
+                time.sleep(self.retry_backoff * (attempt + 1))
         raise RuntimeError(f"Futures request failed for {url}: {last_error}") from last_error
 
     def fetch_token_list(self) -> list[dict[str, Any]]:
@@ -383,10 +398,11 @@ class BinanceClient:
                     assets[pair] = {"base": base, "quote": quote}
             self._spot_trading_pairs = pairs
             self._spot_pair_assets = assets
+            self._spot_exchange_info_ok = True
         except Exception:
-            self._spot_trading_pairs = set()
-            self._spot_pair_assets = {}
-        return self._spot_pair_assets
+            self._spot_exchange_info_ok = False
+            # Do not cache empty sets — callers must not infer "unlisted" from API failure.
+        return self._spot_pair_assets or {}
 
     def load_spot_onboard_dates(self) -> dict[str, int]:
         """TRADING USDT spot pairs. Value is onboard ms when available, else 0."""
@@ -417,7 +433,8 @@ class BinanceClient:
     def get_futures_onboard_iso(self, symbol: str) -> str | None:
         from db.models import onboard_ms_to_iso
 
-        self.load_futures_symbols(allow_empty=True)
+        if self.load_futures_symbols() is None:
+            return None
         ms = self._futures_onboard_ms.get(f"{symbol.upper()}USDT")
         return onboard_ms_to_iso(ms)
 

@@ -152,6 +152,8 @@ def record_collector_abort(
         db.set_meta(conn, META_ABORT_REASON, str(reason)[:500])
         db.set_meta(conn, META_ABORT_COUNT, str(int(count)))
         db.set_meta(conn, META_ABORT_ERRORS, str(int(errors)))
+        if is_serverless_mode(config):
+            db.set_meta(conn, "last_collector_status", "aborted")
 
 
 def collector_process_running() -> bool:
@@ -355,6 +357,7 @@ def check_collector_health(
         abort_reason = db.get_meta(conn, META_ABORT_REASON) or ""
         abort_count_raw = db.get_meta(conn, META_ABORT_COUNT)
         abort_errors_raw = db.get_meta(conn, META_ABORT_ERRORS)
+        last_status = db.get_meta(conn, "last_collector_status") or ""
 
     if serverless:
         silence = _hours_since(last_success)
@@ -363,6 +366,14 @@ def check_collector_health(
         elif silence >= max_silence:
             reasons.append(
                 f"已超过 {max_silence:g} 小时无成功采集（上次成功：{last_success or '无'}）"
+            )
+        if last_status == "aborted" and last_abort:
+            try:
+                abort_n = int(abort_count_raw) if abort_count_raw else 0
+            except (TypeError, ValueError):
+                abort_n = 0
+            reasons.append(
+                f"最近采集周期未完成（{abort_reason or 'aborted'}，已写入 {abort_n} 条快照）"
             )
         return reasons
 

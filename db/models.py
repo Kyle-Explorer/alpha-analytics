@@ -107,6 +107,13 @@ def _apply_config_env_overrides(cfg: dict[str, Any]) -> dict[str, Any]:
     if serverless is not None:
         cfg.setdefault("runtime", {})["serverless"] = serverless
 
+    cycle_timeout = os.environ.get("ALPHA_CYCLE_TIMEOUT_MINUTES", "").strip()
+    if cycle_timeout:
+        try:
+            cfg.setdefault("collector", {})["cycle_timeout_minutes"] = float(cycle_timeout)
+        except ValueError:
+            pass
+
     return cfg
 
 

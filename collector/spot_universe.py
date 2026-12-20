@@ -161,12 +161,22 @@ def spot_pair_matches_symbol(
     return base == (symbol or "").upper()
 
 
-def resolve_collectible_spot_pair(token_row, trading_pairs: set[str]) -> str | None:
+def resolve_collectible_spot_pair(
+    token_row,
+    trading_pairs: set[str],
+    *,
+    catalog_available: bool = True,
+) -> str | None:
     """Return a Binance spot pair we can fetch klines for, or None if not listed yet."""
     symbol = (token_row["symbol"] or "").upper()
     if is_spot_pool_skip_symbol(symbol):
         return None
     stored = (token_row["spot_pair"] or f"{symbol}USDT").upper()
+    if not catalog_available:
+        if is_usd_quoted_pair(stored):
+            return stored
+        fallback = f"{symbol}USDT"
+        return fallback if is_usd_quoted_pair(fallback) else None
     if stored in trading_pairs and is_usd_quoted_pair(stored):
         return stored
     return preferred_spot_pair(symbol, trading_pairs)
@@ -522,7 +532,6 @@ def _ingest_candidate(
         # Offline Alpha with confirmed spot → try same-row graduation / review
         if int(existing["offline"] or 0) == 1 and int(existing["graduated_spot"] or 0) == 0:
             from collector.alpha_spot_graduation import handle_token_offline_graduation
-            from db.models import load_config
 
             refreshed = conn.execute(
                 "SELECT * FROM tokens WHERE id = ?", (token_id,)

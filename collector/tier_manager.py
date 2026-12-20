@@ -538,6 +538,14 @@ def select_tokens_for_collection(
             due.append(token)
         else:
             stats["skipped"] += 1
+
+    def _due_sort_key(row) -> tuple:
+        last = parse_ts(row["last_collected_at"])
+        if last is None:
+            return (0, 0.0, int(row["tier"] or 1), (row["symbol"] or ""))
+        return (1, last.timestamp(), int(row["tier"] or 1), (row["symbol"] or ""))
+
+    due.sort(key=_due_sort_key)
     stats["due"] = len(due)
     return due, stats
 

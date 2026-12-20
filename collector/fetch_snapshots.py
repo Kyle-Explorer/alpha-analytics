@@ -247,8 +247,11 @@ def collect_spot_only_snapshot(
     conn=None,
 ) -> dict[str, Any]:
     spot_pair = (token_row["spot_pair"] or f"{token_row['symbol']}USDT").upper()
-    trading_pairs = client.load_spot_trading_pairs() or set()
-    resolved = resolve_collectible_spot_pair(token_row, trading_pairs)
+    catalog_ok = client.spot_exchange_catalog_available()
+    trading_pairs = client.load_spot_trading_pairs() if catalog_ok else set()
+    resolved = resolve_collectible_spot_pair(
+        token_row, trading_pairs, catalog_available=catalog_ok
+    )
     if not resolved:
         raise SpotPairNotListed(
             f"{token_row['symbol']}: spot pair {spot_pair} not listed on Binance yet"
@@ -629,13 +632,10 @@ def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) 
     abort_error_rate = float(collector_cfg.get("abort_error_rate", 0.6))
     abort_min_attempts = int(collector_cfg.get("abort_min_attempts", 30))
     cycle_t0 = time.monotonic()
-    deadline = (
-        cycle_t0 + cycle_timeout_minutes * 60.0
-        if cycle_timeout_minutes > 0
-        else None
-    )
+    deadline: float | None = None
 
     def _collection_body() -> int:
+        nonlocal deadline
         sync_token_list(config_path)
 
         try:
@@ -674,6 +674,13 @@ def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) 
             bootstrap = is_in_bootstrap(conn, db, config)
             due_tokens, stats = select_tokens_for_collection(conn, db, config, bootstrap)
             estimate = estimate_daily_api_calls(due_tokens, config)
+
+        loop_start = time.monotonic()
+        deadline = (
+            loop_start + cycle_timeout_minutes * 60.0
+            if cycle_timeout_minutes > 0
+            else None
+        )
 
         count = 0
         errors = 0

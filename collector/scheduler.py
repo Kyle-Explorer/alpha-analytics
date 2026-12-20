@@ -18,7 +18,7 @@ from collector.alerts import record_collector_failure, record_collector_success
 from collector.fetch_snapshots import fetch_snapshots
 from collector.log import get_logger
 from collector.tier_manager import scheduler_interval_minutes as resolve_scheduler_interval_minutes
-from db.models import load_config
+from db.models import get_db, is_serverless_mode, load_config
 from db.timezone import now_iso
 
 logger = get_logger("scheduler")
@@ -36,8 +36,18 @@ def run_collection_cycle(config_path: Path | None = None) -> int:
     try:
         count = fetch_snapshots(config_path)
         elapsed = time.monotonic() - t0
-        if count > 0:
+        config = load_config(config_path)
+        db = get_db(config)
+        with db.connect() as conn:
+            status = db.get_meta(conn, "last_collector_status") or ""
+        partial_abort = status == "aborted" and is_serverless_mode(config)
+        if count > 0 and not partial_abort:
             record_collector_success(config_path)
+        elif count > 0 and partial_abort:
+            logger.warning(
+                "Cycle partial abort (serverless); not recording success captured=%s",
+                count,
+            )
         else:
             record_collector_failure(
                 RuntimeError("Cycle completed with 0 snapshots captured"),
