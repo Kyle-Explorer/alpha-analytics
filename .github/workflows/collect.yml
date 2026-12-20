@@ -1,10 +1,7 @@
 name: Alpha collector
 
 on:
-  schedule:
-    # Off-peak minutes: */30 hits :00/:30 (GitHub high-load; ticks often dropped with no run).
-    # Changing the cron value re-registers the scheduled workflow on default branch.
-    - cron: "17,47 * * * *"
+  # Fired on timer by `.github/workflows/collect-trigger.yml` (or run manually here).
   workflow_dispatch:
 
 concurrency:
