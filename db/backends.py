@@ -31,6 +31,11 @@ class DictRow:
     def keys(self):
         return self._keys
 
+    def get(self, key: str, default: Any = None) -> Any:
+        if key not in self._keys:
+            return default
+        return self[key]
+
     def __iter__(self):
         return iter(self._values)
 

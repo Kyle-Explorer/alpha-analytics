@@ -4,8 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from db.backends import is_turso_configured, turso_credentials_from_config
+from db.backends import DictRow, is_turso_configured, turso_credentials_from_config
 from db.models import Database, get_db, load_config
+
+
+def test_dict_row_get():
+    row = DictRow(["graduated_spot", "is_spot_only"], [1, 0])
+    assert row.get("graduated_spot") == 1
+    assert row.get("missing", 0) == 0
 
 
 def test_turso_not_configured_without_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
