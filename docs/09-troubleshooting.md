@@ -109,11 +109,17 @@ bash stop_all.sh && bash start_all.sh
 
 **现象**：Actions 里 `Alpha collector` 只有手动的 `workflow_dispatch`，没有 `Alpha collector schedule` 的 `schedule` 事件。
 
-**原因**（平台侧常见）：
+**原因**（官方文档 + 本仓库 API 可对账）：
 
-- GitHub `schedule` 为尽力投递，`:00`/`:30` 等高负载时刻可能被**静默丢弃**（列表里完全没有记录）。
-- 默认分支上需**修改 cron 值**才能重新注册定时任务（见 `collect-trigger.yml`）。
-- 单轮采集可达 45–60 分钟，与 30 分钟节拍重叠时，并发组内只保留一个 pending，不应误认为「没调度」。
+- **延迟（有据）**：GitHub 写明 schedule 在高负载时可能**推迟**运行，整点前后更易延迟。  
+  出处：[Events — schedule](https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#schedule)、[Troubleshooting workflows](https://docs.github.com/en/actions/how-tos/troubleshoot-workflows)。  
+  本仓库实证：`daily_report` 设 `0 1 * * *`（UTC 01:00），实际 `schedule` 约在 **05:49–05:51 UTC** 才出现 run（延迟约 4h50m），Runs API 里能看到该次 `event=schedule`。
+- **丢弃（官方允许、API 无法单条证明）**：同页写明负载足够高时 **“some queued jobs may be dropped”**。被丢的刻度**不会**出现在 Runs 列表；只能看到「应有的一次 `schedule` run 从未出现」。  
+  本仓库推断：`collect` 曾用 `*/30` 约 40h 内 API 仅 **10** 次 `schedule`（约 80 个理论刻度），且 `07:43 UTC` 之后至今**零**次任何 workflow 的 `schedule`（含 `collect-trigger`）。
+- **长时间不跑 schedule、手动仍可用**：文档 [Troubleshooting](https://docs.github.com/en/actions/how-tos/troubleshoot-workflows) 称可能与 workflow 关联 **actor** 有关，建议在默认分支**改 cron 值**重新注册（见 `collect-trigger.yml`）。
+- 采集 job 常 **50–56 分钟**（见下），与 30 分钟 cron **不可能严格对齐**；`cancel-in-progress: false` 时只会有一个 pending，不是「没调度」的唯一解释。
+
+**看「丢弃」不是看某张隐藏报表**：在 GitHub **Actions → 对应工作流 → Runs** 用 `event=schedule` 过滤，或 CLI：`gh api 'repos/Kyle-Explorer/alpha-analytics/actions/runs?event=schedule'`。没有某时刻的 run 记录 ≠ 证明官方丢弃了该刻度，但在文档允许丢弃 + 长期缺口时，是合理推断。
 
 **处理**：
 
