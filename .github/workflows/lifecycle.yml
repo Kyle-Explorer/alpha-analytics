@@ -2,8 +2,8 @@ name: Alpha lifecycle reasons
 
 on:
   schedule:
-    # UTC 16:00 = Beijing 00:00 (off-peak; separate from 09:00 daily report)
-    - cron: "0 16 * * *"
+    # UTC 16:17 ≈ Beijing 00:17 (off-peak; separate from daily report)
+    - cron: "17 16 * * *"
   workflow_dispatch:
 
 jobs:

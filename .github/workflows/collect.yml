@@ -2,12 +2,15 @@ name: Alpha collector
 
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    # Off-peak minutes: */30 hits :00/:30 (GitHub high-load; ticks often dropped with no run).
+    # Changing the cron value re-registers the scheduled workflow on default branch.
+    - cron: "17,47 * * * *"
   workflow_dispatch:
 
 concurrency:
   group: alpha-collector
   cancel-in-progress: false
+  # queue: single (default) — one pending catch-up while a ~45–56m cycle runs
 
 jobs:
   collect:

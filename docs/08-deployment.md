@@ -14,7 +14,8 @@
 
 ### Turso / 无服务器（GitHub Actions）
 
-- 工作流：`.github/workflows/collect.yml`（每 30 分钟 `scheduler.py --once` + `alerts.py --check-only`）、`daily_report.yml`（北京时间 09:00 日报）。
+- 工作流：`.github/workflows/collect.yml`（约每 30 分钟、UTC `:17`/`:47` 错峰 cron + `alerts.py --check-only`）、`daily_report.yml`（北京时间约 09:17 日报）。
+- GitHub `schedule` 为尽力投递；若 Actions 页长期只有手动运行、无 `schedule` 事件，需在默认分支**修改 cron 表达式**以重新注册定时任务（见 workflow 内注释）。
 - 在仓库 Secrets 配置：`TURSO_DATABASE_URL`、`TURSO_AUTH_TOKEN`、以及 `ALPHA_SMTP_*`（或沿用 `ALERTS_SMTP_*` 于本机）。
 - Actions 环境变量：`ALPHA_PROXY_ENABLED=false`、`ALPHA_SERVERLESS=true`（已写入 workflow）。
 - 本机若存在 **`.env`**，`start_all.sh` 会自动加载，看板与采集器连 **Turso**（与 Actions 同库）；删掉 `.env` 则退回本地 `data/alpha_analytics.db`。

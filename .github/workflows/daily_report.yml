@@ -2,8 +2,8 @@ name: Alpha daily report
 
 on:
   schedule:
-    # UTC 01:00 = Beijing 09:00
-    - cron: "0 1 * * *"
+    # UTC 01:17 ≈ Beijing 09:17 (avoid :00 UTC queue; re-register schedule on change)
+    - cron: "17 1 * * *"
   workflow_dispatch:
 
 jobs:
