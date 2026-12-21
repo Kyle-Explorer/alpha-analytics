@@ -52,3 +52,21 @@ jobs:
           ALPHA_SMTP_TO: ${{ secrets.ALPHA_SMTP_TO }}
           ALPHA_SERVERLESS: "true"
         run: python collector/alerts.py --check-only
+
+  dispatch-analysis:
+    name: Dispatch Alpha analysis
+    needs: collect
+    if: ${{ success() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    # Keep dispatch permissions out of the job that runs repository code.
+    permissions:
+      actions: write
+    steps:
+      - name: Start analysis on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run analyze.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f collector_run_id="$GITHUB_RUN_ID"
+          echo "Requested [Alpha analysis]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/analyze.yml) for collector $GITHUB_RUN_ID." >> "$GITHUB_STEP_SUMMARY"

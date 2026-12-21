@@ -1,11 +1,13 @@
 name: Alpha analysis
+run-name: ${{ inputs.collector_run_id && format('Alpha analysis · collector {0}', inputs.collector_run_id) || 'Alpha analysis · manual' }}
 
 on:
-  workflow_run:
-    workflows: ["Alpha collector"]
-    types: [completed]
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      collector_run_id:
+        description: Optional collector run ID for display only
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -16,10 +18,7 @@ concurrency:
 
 jobs:
   analyze:
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
