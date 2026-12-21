@@ -5,6 +5,7 @@ import streamlit as st
 
 from collector.fetch_snapshots import fetch_snapshot_for_token
 from collector.tier_manager import tier0_default_interval_minutes
+from dashboard.recovery import DashboardReads
 from dashboard.formatting import format_usd, show_table
 from dashboard.token_picker import save_selected_token_id
 from db.chain_utils import MANUAL_CHAIN_OPTIONS, contract_input_placeholder
@@ -106,6 +107,7 @@ def render_manual_tokens_tab(db, config, labels, *, show_fdv: bool, tier_labels:
                         st.success(f"{saved['symbol']} 已升级为重点跟踪。{msg}")
                 else:
                     st.success(f"已添加 {saved['symbol']}。{msg}")
+                DashboardReads.invalidate()
                 st.rerun()
             except Exception as exc:
                 st.error(str(exc))

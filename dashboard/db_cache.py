@@ -8,6 +8,7 @@ from typing import Any
 import streamlit as st
 
 from collector.alerts import META_SUCCESS
+from collector.cloud_cycle import LAST_CAPTURE, LAST_REPAIR, QUALITY
 from db.models import Database, get_db, load_config
 from scorer.harvest_score import get_harvest_board
 
@@ -19,12 +20,25 @@ def cache_ttl_seconds(db: Database) -> int:
     return CACHE_TTL_REMOTE_SECONDS if db.uses_turso else CACHE_TTL_LOCAL_SECONDS
 
 
+REVISION_KEYS = (META_SUCCESS, LAST_CAPTURE, LAST_REPAIR, "cloud_analyzed_capture_at")
+
+
+def dashboard_metadata(conn) -> dict:
+    keys = (*REVISION_KEYS, QUALITY, "bootstrap_started_at")
+    return dict((row[0], row[1]) for row in conn.execute(
+        f"SELECT key, value FROM app_meta WHERE key IN ({','.join('?' * len(keys))})", keys
+    ).fetchall())
+
+
+def metadata_revision(meta: dict) -> tuple:
+    return tuple(meta.get(key) for key in REVISION_KEYS)
+
+
 def db_cache_revision(db: Database) -> int:
     """Revision token for @st.cache_data — changes when data may have updated."""
     if db.uses_turso:
         with db.connect() as conn:
-            ts = db.get_meta(conn, META_SUCCESS) or ""
-        return hash(ts)
+            return hash(metadata_revision(dashboard_metadata(conn)))
     stat = db.db_path.stat()
     return int(stat.st_mtime_ns)
 

@@ -19,7 +19,8 @@ def render_overview_tab(
     tier_labels: dict,
 ) -> None:
     def load_overview():
-        db_rev, db_path = db_cache_revision(db), db_path_str(db)
+        db_rev = hash(reads.revision) if reads.revision is not None else db_cache_revision(db)
+        db_path = db_path_str(db)
         remote = db.uses_turso
         overview_rows = cached_overview_list(db_rev, db_path, remote=remote)
         token_counts = cached_token_counts(db_rev, db_path, remote=remote)

@@ -15,6 +15,21 @@ from typing import Any
 
 _TLS = threading.local()
 _DEADLINE: ContextVar[float | None] = ContextVar("collector_deadline", default=None)
+_DASHBOARD_CONNECTIONS: ContextVar[dict | None] = ContextVar("dashboard_connections", default=None)
+
+
+@contextmanager
+def dashboard_connections():
+    """Reuse idle Turso connections within one render, never across users or reruns."""
+    idle = {}
+    token = _DASHBOARD_CONNECTIONS.set(idle)
+    try:
+        yield
+    finally:
+        _DASHBOARD_CONNECTIONS.reset(token)
+        for conn in idle.values():
+            with suppress(Exception):
+                conn.close()
 
 
 @contextmanager
@@ -340,11 +355,16 @@ def managed_connection(
             raise
         return
 
-    conn = open_connection(
-        db_path=db_path,
-        turso_url=turso_url,
-        turso_auth_token=turso_auth_token,
-    )
+    idle = _DASHBOARD_CONNECTIONS.get() if turso_url and turso_auth_token else None
+    key = (turso_url, turso_auth_token)
+    # A nested checkout must never borrow another block's active transaction.
+    conn = idle.pop(key, None) if idle is not None else None
+    if conn is None:
+        conn = open_connection(
+            db_path=db_path,
+            turso_url=turso_url,
+            turso_auth_token=turso_auth_token,
+        )
     if conn.is_remote and turso_url and turso_auth_token:
         conn._reconnect = lambda: _open_turso(turso_url, turso_auth_token)
         conn._read_retries = 2
@@ -359,7 +379,10 @@ def managed_connection(
             conn.close()
         raise
     else:
-        conn.close()
+        if idle is not None and key not in idle:
+            idle[key] = conn
+        else:
+            conn.close()
 
 
 def is_turso_configured(turso_url: str | None, turso_auth_token: str | None) -> bool:

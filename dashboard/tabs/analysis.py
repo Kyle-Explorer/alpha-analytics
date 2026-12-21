@@ -46,7 +46,12 @@ def render_analysis_tab(
         with db.connect() as conn:
             return db.get_tokens(conn, include_offline=True)
 
-    tokens = reads.load("币种列表", load_tokens)
+    if reads.remote and not reads.offline:
+        reads.refresh = st.button("刷新数据", key="analysis_refresh",
+                                  help="重新读取币种和当前分析数据，跳过本次会话缓存。")
+        if reads.refresh:
+            reads.invalidate()
+    tokens = reads.load("币种列表", load_tokens, ttl=60)
     if not tokens:
         st.warning("数据库中暂无代币，请先运行采集器。")
         st.stop()
@@ -67,20 +72,27 @@ def render_analysis_tab(
     def load_details():
         with db.connect() as conn:
             history = db.get_snapshot_history(
-                conn, token["id"], since_days=max_history_days()
+                conn, token["id"], since_days=max_history_days(), token=token
             )
+            # Alpha history already includes its futures fields and latest row.
+            # Only spot charts need a separate derivatives series.
+            onchain = has_onchain_snapshot(history)
+            spot = bool(token["is_spot_only"]) or (not onchain and (
+                token["graduated_spot"] or token["source_type"] == "spot_universe"
+            ))
             futures_history = db.get_futures_metric_history(
                 conn, token["id"], since_days=max_history_days()
-            )
-            latest_snap_row = db.get_latest_snapshot_for_token(conn, token["id"])
+            ) if spot else []
+            latest_snap_row = (dict(history[-1]) if onchain and not spot
+                               else db.get_latest_snapshot_for_token(conn, token["id"]))
             events = db.get_events_for_token(conn, token["id"])
             score = latest_score_row(conn, token["id"])
-            token_row = db.get_token_by_id(conn, token["id"])
+            token_row = token
             lifecycle_reason = db.get_lifecycle_reason(conn, int(token["id"]))
         return history, futures_history, latest_snap_row, events, score, token_row, lifecycle_reason
 
     history, futures_history, latest_snap_row, events, score, token_row, lifecycle_reason = reads.load(
-        "单币详情", load_details, token_id=int(token["id"])
+        "单币详情", load_details, token_id=int(token["id"]), ttl=30
     )
     if reads.offline and latest_snap_row:
         st.caption(f"快照时间 {latest_snap_row['captured_at']}")
