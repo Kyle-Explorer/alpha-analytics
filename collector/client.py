@@ -62,7 +62,7 @@ class BinanceClient:
         self.request_delay = collector_cfg.get("request_delay_seconds", 0.3)
         self.request_timeout = float(collector_cfg.get("request_timeout_seconds", 20))
         self._futures_symbols: set[str] | None = None
-        self._futures_symbols_loaded: bool = False
+        self._futures_unavailable = False
         self._futures_onboard_ms: dict[str, int] = {}
         self._spot_onboard_ms: dict[str, int] | None = None
         self._spot_trading_pairs: set[str] | None = None
@@ -359,6 +359,8 @@ class BinanceClient:
         """Load TRADING futures symbols. Returns None if API failed (do not treat as no-futures)."""
         if self._futures_symbols is not None:
             return self._futures_symbols
+        if self._futures_unavailable and not allow_empty:
+            return None
         try:
             payload = self._request_futures_json("GET", FUTURES_EXCHANGE_INFO_URL)
             symbols: set[str] = set()
@@ -372,7 +374,8 @@ class BinanceClient:
                 if raw not in (None, ""):
                     onboard[sym] = int(raw)
             self._futures_onboard_ms = onboard
-        except Exception:
+        except Exception as exc:
+            self._futures_unavailable = is_binance_geo_block(exc)
             if allow_empty:
                 self._futures_symbols = set()
                 return self._futures_symbols
@@ -416,6 +419,8 @@ class BinanceClient:
 
     def load_spot_onboard_dates(self) -> dict[str, int]:
         """TRADING USDT spot pairs. Value is onboard ms when available, else 0."""
+        if self._spot_exchange_info_ok is False:
+            return {}
         if self._spot_onboard_ms is not None:
             return self._spot_onboard_ms
         try:

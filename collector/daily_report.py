@@ -18,7 +18,7 @@ from collector.daily_report_validation import (
     purge_invalid_futures_listed_events,
     purge_invalid_spot_listed_events,
 )
-from db.models import get_db, load_config
+from db.models import get_db, is_serverless_mode, load_config
 from db.timezone import APP_TZ, format_display_ts, now_datetime, now_iso, parse_ts
 
 META_LAST_WINDOW = "daily_report_last_sent_window"
@@ -194,6 +194,27 @@ def _latest_snapshots(conn) -> list:
     ).fetchall()
 
 
+def _window_bounds(conn, start: datetime, end: datetime, field: str) -> dict:
+    """Positive first/last values per token in one round trip."""
+    if field not in {"price", "futures_open_interest"}:
+        raise ValueError(field)
+    rows = conn.execute(
+        f"""
+        WITH bounds AS (
+            SELECT token_id, MIN(captured_at) AS lo, MAX(captured_at) AS hi
+            FROM snapshots WHERE captured_at >= ? AND captured_at < ? AND {field} > 0
+            GROUP BY token_id HAVING COUNT(*) >= 2
+        )
+        SELECT b.token_id, first.{field} AS v0, last.{field} AS v1
+        FROM bounds b
+        JOIN snapshots first ON first.token_id = b.token_id AND first.captured_at = b.lo
+        JOIN snapshots last ON last.token_id = b.token_id AND last.captured_at = b.hi
+        """,
+        (start.isoformat(), end.isoformat()),
+    ).fetchall()
+    return {r["token_id"]: (float(r["v0"]), float(r["v1"])) for r in rows}
+
+
 def _market_movers(
     conn,
     *,
@@ -207,6 +228,7 @@ def _market_movers(
     surge: list[tuple[float, str]] = []
     crash: list[tuple[float, str]] = []
 
+    bounds = _window_bounds(conn, start, end, "price")
     rows = _latest_snapshots(conn)
     for row in rows:
         sym = row["symbol"]
@@ -226,17 +248,9 @@ def _market_movers(
             elif pct <= -crash_pct:
                 crash.append((abs(pct), f"- {sym}{tag}: 24h {pct:+.1f}%"))
 
-        snaps = conn.execute(
-            """
-            SELECT price FROM snapshots
-            WHERE token_id = ? AND captured_at >= ? AND captured_at < ?
-              AND price IS NOT NULL AND price > 0
-            ORDER BY captured_at ASC
-            """,
-            (row["token_id"], start.isoformat(), end.isoformat()),
-        ).fetchall()
-        if len(snaps) >= 2:
-            p0, p1 = float(snaps[0]["price"]), float(snaps[-1]["price"])
+        pair = bounds.get(row["token_id"])
+        if pair:
+            p0, p1 = pair
             window_chg = (p1 - p0) / p0 * 100
             if window_chg >= surge_pct:
                 line = f"- {sym}{tag}: 窗口 {window_chg:+.1f}%"
@@ -283,6 +297,7 @@ def _derivatives_and_strategy(
     oi_surge = float(cfg.get("highlight_oi_change_pct", 30))
     candidates: list[tuple[float, str]] = []
 
+    bounds = _window_bounds(conn, start, end, "futures_open_interest")
     rows = _latest_snapshots(conn)
     for row in rows:
         sym = row["symbol"]
@@ -297,17 +312,9 @@ def _derivatives_and_strategy(
                 (abs(float(ls_acc) - 1) * 20, f"- {sym}: 人数多空比 {float(ls_acc):.2f}")
             )
 
-        snaps = conn.execute(
-            """
-            SELECT futures_open_interest FROM snapshots
-            WHERE token_id = ? AND captured_at >= ? AND captured_at < ?
-              AND futures_open_interest IS NOT NULL AND futures_open_interest > 0
-            ORDER BY captured_at ASC
-            """,
-            (row["token_id"], start.isoformat(), end.isoformat()),
-        ).fetchall()
-        if len(snaps) >= 2:
-            oi0, oi1 = float(snaps[0]["futures_open_interest"]), float(snaps[-1]["futures_open_interest"])
+        pair = bounds.get(row["token_id"])
+        if pair:
+            oi0, oi1 = pair
             if oi0 > 0:
                 oi_chg = (oi1 - oi0) / oi0 * 100
                 if abs(oi_chg) >= oi_surge:
@@ -484,6 +491,8 @@ def send_daily_report(
         with db.connect() as conn:
             db.set_meta(conn, META_LAST_WINDOW, key)
         print(f"[daily_report] Sent for window {key}")
+    elif is_serverless_mode(config):
+        raise RuntimeError("Daily report delivery failed; check SMTP configuration")
     return sent
 
 

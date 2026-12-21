@@ -25,6 +25,7 @@ def main() -> None:
     config = load_config(args.config)
     db = get_db(config)
     with db.connect() as conn:
+        db.backfill_listing_dates_from_snapshots(conn)
         stats = resolve_all_lifecycle_reasons(conn)
     if stats.get("total"):
         logger.info(

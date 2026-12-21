@@ -16,7 +16,7 @@ from collector.alpha_offline import (
 from collector.alpha_spot_graduation import handle_token_offline_graduation
 from collector.client import BinanceClient
 from collector.tier_manager import auto_assign_tiers
-from db.models import get_db, load_config, listing_ms_to_iso, parse_bool_int, parse_int
+from db.models import get_db, is_serverless_mode, load_config, listing_ms_to_iso, parse_bool_int, parse_int
 from db.timezone import APP_TZ, now_datetime, now_iso
 
 
@@ -110,7 +110,8 @@ def sync_token_list(config_path: Path | None = None) -> int:
                 count += 1
             ensure_alpha_offline_baseline(conn)
             auto_assign_tiers(conn, db, config)
-            db.backfill_listing_dates_from_snapshots(conn)
+            if not is_serverless_mode(config):
+                db.backfill_listing_dates_from_snapshots(conn)
         print(f"Synced {count} tokens, skipped {skipped_stock} stock tokens.")
         return count
     except Exception as exc:

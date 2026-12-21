@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from collector.cloud_cycle import QUALITY
 from collector.tier_manager import is_in_bootstrap
 from dashboard.bootstrap import init_db
 from dashboard.db_cache import db_cache_revision, db_path_str
@@ -70,6 +71,15 @@ def main() -> None:
         bootstrap = is_in_bootstrap(conn, db, config)
         bootstrap_started = db.get_meta(conn, "bootstrap_started_at")
 
+        quality = db.get_json_meta(conn, QUALITY) if db.uses_turso else None
+
+    if quality and quality["degraded"]:
+        st.warning(
+            f"最近一轮数据不完整（{quality['captured_at']}）。"
+            f"实际采集 {quality['captured']}/{quality['due']}，另有 {quality['deferred_spot']} 个现货币推迟。"
+            + ("合约目录不可用，合约状态可能沿用历史值。" if not quality["futures_ok"] else "")
+            + "请核对各币的快照时间与评分时间。"
+        )
     if bootstrap:
         st.info(
             f"当前处于 **全量采集期**（自 {bootstrap_started or '刚启动'} 起 7 天内），"

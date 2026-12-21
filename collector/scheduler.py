@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import signal
 import sys
 import time
@@ -15,6 +16,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from collector.alerts import record_collector_failure, record_collector_success
+from collector.cloud_cycle import LAST_CAPTURE, QUALITY, collection_slot, report
 from collector.fetch_snapshots import fetch_snapshots
 from collector.log import get_logger
 from collector.tier_manager import scheduler_interval_minutes as resolve_scheduler_interval_minutes
@@ -28,42 +30,60 @@ _WAKE_POLL_SECONDS = 30
 _running = True
 
 
+class CollectionAborted(RuntimeError):
+    pass
+
+
 def run_collection_cycle(config_path: Path | None = None) -> int:
     """Run one full collection cycle; record health metadata. Returns snapshot count."""
-    started = now_iso()
+    config = load_config(config_path)
+    if not is_serverless_mode(config):
+        return _run_cycle(config_path, cloud=False)
+    db = get_db(config)
+    backup = os.environ.get("ALPHA_MAC_BACKUP") == "1"
+    with collection_slot(db, backup=backup) as admitted:
+        if not admitted:
+            return 0
+        return _run_cycle(config_path, cloud=True)
+
+
+def _run_cycle(config_path: Path | None, *, cloud: bool) -> int:
     t0 = time.monotonic()
-    logger.info("Cycle start %s", started)
+    logger.info("Cycle start %s", now_iso())
+    stats = {}
     try:
-        count = fetch_snapshots(config_path)
+        count = fetch_snapshots(config_path, skip_events=cloud, stats_out=stats)
         elapsed = time.monotonic() - t0
-        config = load_config(config_path)
-        db = get_db(config)
-        with db.connect() as conn:
-            status = db.get_meta(conn, "last_collector_status") or ""
-        partial_abort = status == "aborted" and is_serverless_mode(config)
-        if count > 0 and not partial_abort:
-            record_collector_success(config_path)
-        elif count > 0 and partial_abort:
-            logger.warning(
-                "Cycle partial abort (serverless); not recording success captured=%s",
-                count,
-            )
-        else:
-            if status != "aborted":
-                record_collector_failure(
-                    RuntimeError("Cycle completed with 0 snapshots captured"),
-                    config_path,
-                )
-            else:
-                logger.warning(
-                    "Cycle captured=0 with aborted status preserved (reason in meta)"
-                )
+        if cloud:
+            report(f"Captured {count}/{stats['due']} in {elapsed:.1f}s at {stats['captured_at']}. "
+                   f"Errors {stats['errors']}, spot deferred {stats['deferred_spot']}, "
+                   f"budget deferred {stats['deferred_budget']}, "
+                   f"futures catalog available {stats['futures_ok']}.",
+                   warning=stats["degraded"])
+        if stats["abort"] and (cloud or not count):
+            # fetch_snapshots recorded this specific abort. Do not overwrite it.
+            logger.warning("Aborted: %s, captured=%s", stats["abort"], count)
+            if cloud:
+                raise CollectionAborted(stats["abort"])
+            return count
+        if not count:
+            if not stats["due"] and not stats["deferred_spot"]:
+                logger.info("Nothing due; leaving success timestamp unchanged")
+                return 0
+            raise RuntimeError("No snapshots captured for due tokens")
+        if cloud:
+            db = get_db(load_config(config_path))
+            with db.connect() as conn:
+                db.set_json_meta(conn, QUALITY, stats)
+                db.set_meta(conn, LAST_CAPTURE, stats["captured_at"])
+        record_collector_success(config_path)
         logger.info("Cycle done captured=%s elapsed=%.1fs", count, elapsed)
         return count
+    except CollectionAborted:
+        raise
     except Exception as exc:
-        elapsed = time.monotonic() - t0
         record_collector_failure(exc, config_path)
-        logger.error("Cycle failed after %.1fs: %s", elapsed, exc)
+        logger.error("Cycle failed after %.1fs: %s", time.monotonic() - t0, exc)
         traceback.print_exc()
         raise
 

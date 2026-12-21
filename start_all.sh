@@ -10,7 +10,13 @@ if [[ -f .env ]]; then
   # shellcheck source=/dev/null
   source .env
   set +a
-  echo "已加载 .env → 看板/采集连接 Turso 云端库"
+  echo "已加载 .env"
+fi
+
+if [[ -n "${TURSO_DATABASE_URL:-}" && -z "${TURSO_AUTH_TOKEN:-}" ]] ||
+   [[ -z "${TURSO_DATABASE_URL:-}" && -n "${TURSO_AUTH_TOKEN:-}" ]]; then
+  echo "请同时设置 TURSO_DATABASE_URL 和 TURSO_AUTH_TOKEN" >&2
+  exit 1
 fi
 
 if [[ ! -d .venv ]]; then
@@ -144,6 +150,20 @@ else
     --server.address "$STREAMLIT_ADDRESS" \
     --server.port 8501
   echo "仪表盘已启动 → http://localhost:8501 (PID $(cat logs/dashboard.pid))"
+fi
+
+# A Turso dashboard must not start a second uncoordinated collector or mail scheduler.
+if [[ -n "${TURSO_DATABASE_URL:-}" || -n "${TURSO_AUTH_TOKEN:-}" ]]; then
+  if collector_running; then
+    echo "已有采集器在运行，切换版本前请先执行 bash stop_all.sh"
+  else
+    start_detached logs/collector.pid logs/collector.log \
+      env ALPHA_SERVERLESS=true ALPHA_MAC_BACKUP=1 ALPHA_CYCLE_TIMEOUT_MINUTES=25 \
+      python collector/scheduler.py
+    echo "Turso 备用采集器已启动，仅在云端采集滞后时接手。日志见 logs/collector.log"
+  fi
+  echo "日报、分析和生命周期任务由云端工作流执行。停止请运行 bash stop_all.sh"
+  exit 0
 fi
 
 if collector_running; then

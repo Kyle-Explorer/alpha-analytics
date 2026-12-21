@@ -515,7 +515,9 @@ def is_due_for_collection(token_row, config: dict[str, Any], now: datetime | Non
     last = parse_ts(token_row["last_collected_at"])
     if last is None:
         return True
-    return now >= last + timedelta(hours=interval)
+    # A few seconds of runner jitter must not turn a half-hour tier into hourly.
+    grace = 2 if tier == 1 and (config.get("runtime") or {}).get("serverless") else 0
+    return now + timedelta(minutes=grace) >= last + timedelta(hours=interval)
 
 
 def select_tokens_for_collection(

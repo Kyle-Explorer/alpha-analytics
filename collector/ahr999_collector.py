@@ -14,7 +14,7 @@ if str(ROOT) not in sys.path:
 from collector.ahr999_coinglass import SOURCE_COINGLASS, fetch_coinglass_ahr999_history
 from collector.ahr999_import import import_csv_turning_points
 from collector.log import get_logger
-from db.models import get_db, load_config
+from db.models import get_db, is_serverless_mode, load_config
 from db.repositories import ahr999 as ahr999_repo
 from db.timezone import now_datetime
 from macro.ahr999_turning_points import detect_turning_point_candidates
@@ -40,7 +40,7 @@ def collect_ahr999(
     if not cfg.get("enabled", True):
         return {"enabled": 0}
 
-    if not skip_import:
+    if not skip_import and not is_serverless_mode(config):
         import_csv_turning_points(config_path)
 
     rows = fetch_coinglass_ahr999_history(config)
@@ -55,7 +55,13 @@ def collect_ahr999(
     tp_cfg = cfg.get("turning_points") or {}
     db = get_db(config)
     with db.connect() as conn:
+        previous = {}
+        if db.uses_turso:
+            previous = {r["date"]: r for r in ahr999_repo.get_daily_series(conn)}
         for row in rows:
+            old = previous.get(row["date"])
+            if old and all(old.get(k) == v for k, v in row.items()):
+                continue
             ahr999_repo.upsert_daily(conn, row)
         db.set_meta(conn, META_LAST_COLLECT, now_datetime().date().isoformat())
 
