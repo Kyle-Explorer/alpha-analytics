@@ -26,7 +26,8 @@ from dashboard.recovery import DashboardReads
 from dashboard.tier_editor import render_single_token_tier_editor
 from dashboard.tabs.notes_reminders import render_notes_and_reminders
 from dashboard.token_labels import render_lifecycle_reason_card, token_source_label
-from dashboard.token_picker import pick_token
+from dashboard.token_picker import pick_token, save_pending_view
+from db.dashboard_reads import dashboard_read
 
 CHART_TIMEFRAME_OPTIONS = [k for k in CHART_TIMEFRAMES.keys()]
 
@@ -43,7 +44,9 @@ def render_analysis_tab(
     reads: DashboardReads,
 ):
     def load_tokens():
-        with db.connect() as conn:
+        with dashboard_read(db) as conn:
+            if reads.remote:
+                return db.get_analysis_tokens(conn)
             return db.get_tokens(conn, include_offline=True)
 
     if reads.remote and not reads.offline:
@@ -63,16 +66,29 @@ def render_analysis_tab(
         label="选择代币",
         track_views=not reads.offline,
         remember=not reads.offline,
+        defer_writes=reads.remote,
     )
     if token is None:
         st.stop()
 
     chart_strategy = strategy if strategy is not None else config.get("strategy", {})
 
+    token_id = int(token["id"])
+    if (st.session_state.get("analysis_current_token_id") != token_id
+            or st.session_state.get("analysis_time_range") not in CHART_TIMEFRAME_OPTIONS):
+        st.session_state["analysis_current_token_id"] = token_id
+        st.session_state["analysis_time_range"] = DEFAULT_CHART_TIMEFRAME
+
+    # 384 half-hour bars take eight days. Reserve two more for alignment and
+    # share the window across the fine scales. Keep large exports on libSQL.
+    fine = st.session_state["analysis_time_range"] in {"1m", "5m", "15m", "30m"}
+    chart_days = 10 if reads.remote and fine else None
+    since_days = None if chart_days else max_history_days()
+
     def load_details():
-        with db.connect() as conn:
+        with (dashboard_read(db) if chart_days else db.connect()) as conn:
             history = db.get_snapshot_history(
-                conn, token["id"], since_days=max_history_days(), token=token
+                conn, token["id"], since_days=since_days, chart_days=chart_days, token=token
             )
             # Alpha history already includes its futures fields and latest row.
             # Only spot charts need a separate derivatives series.
@@ -81,7 +97,7 @@ def render_analysis_tab(
                 token["graduated_spot"] or token["source_type"] == "spot_universe"
             ))
             futures_history = db.get_futures_metric_history(
-                conn, token["id"], since_days=max_history_days()
+                conn, token["id"], since_days=since_days, chart_days=chart_days
             ) if spot else []
             latest_snap_row = (dict(history[-1]) if onchain and not spot
                                else db.get_latest_snapshot_for_token(conn, token["id"]))
@@ -92,7 +108,7 @@ def render_analysis_tab(
         return history, futures_history, latest_snap_row, events, score, token_row, lifecycle_reason
 
     history, futures_history, latest_snap_row, events, score, token_row, lifecycle_reason = reads.load(
-        "单币详情", load_details, token_id=int(token["id"]), ttl=30
+        "单币详情", load_details, token_id=token_id, ttl=30, window_days=chart_days
     )
     if reads.offline and latest_snap_row:
         st.caption(f"快照时间 {latest_snap_row['captured_at']}")
@@ -258,15 +274,6 @@ def render_analysis_tab(
                 tier0_default_minutes=tier0_default_interval_minutes(config),
             )
 
-        token_id = int(token["id"])
-        if st.session_state.get("analysis_current_token_id") != token_id:
-            st.session_state["analysis_current_token_id"] = token_id
-            st.session_state["analysis_time_range"] = DEFAULT_CHART_TIMEFRAME
-        elif "analysis_time_range" not in st.session_state:
-            st.session_state["analysis_time_range"] = DEFAULT_CHART_TIMEFRAME
-        elif st.session_state["analysis_time_range"] not in CHART_TIMEFRAME_OPTIONS:
-            st.session_state["analysis_time_range"] = DEFAULT_CHART_TIMEFRAME
-
         time_range = st.radio(
             "K线刻度",
             options=CHART_TIMEFRAME_OPTIONS,
@@ -358,6 +365,8 @@ def render_analysis_tab(
         st.caption("导出图片时会包含上方阶段/评分/费率摘要。如需整页截图，可直接截取本卡片区域。")
 
     if not reads.offline:
+        if reads.remote:
+            save_pending_view(db, "analysis")
         render_notes_and_reminders(db, config, token)
 
     if events:

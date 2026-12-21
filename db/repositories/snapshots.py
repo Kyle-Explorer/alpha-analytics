@@ -191,12 +191,23 @@ def merge_backfill_funding(
     )
     return True
 
+
+def _chart_start(column, table, extra=""):
+    # Data is stored in UTC+8. Anchor to the latest sample, including for
+    # inactive coins, matching prepare_chart_dataframe's right edge.
+    return (
+        f" AND {column} >= (SELECT strftime('%Y-%m-%dT%H:%M:%S+08:00', "
+        f"MAX({column}), '+8 hours', ?) FROM {table} WHERE token_id = ?{extra})"
+    )
+
+
 def get_futures_metric_history(
     conn: sqlite3.Connection,
     token_id: int,
     *,
     since_days: int | None = None,
     limit: int = 500,
+    chart_days: int | None = None,
 ) -> list[dict[str, Any]]:
     query = """
         SELECT captured_at, has_futures, funding_rate, last_funding_rate,
@@ -211,11 +222,14 @@ def get_futures_metric_history(
           )
     """
     params: list[Any] = [token_id]
-    if since_days is not None:
+    if chart_days:
+        query += _chart_start("captured_at", "snapshots")
+        params.extend((f"-{chart_days} days", token_id))
+    elif since_days is not None:
         query += " AND captured_at >= ?"
         params.append(cutoff_iso(days=since_days))
     query += " ORDER BY captured_at ASC"
-    if since_days is None:
+    if since_days is None and not chart_days:
         query += " LIMIT ?"
         params.append(limit)
     return [dict(r) for r in conn.execute(query, params).fetchall()]
@@ -227,6 +241,7 @@ def get_snapshot_history(
     since_days: int | None = None,
     *,
     token=None,
+    chart_days: int | None = None,
 ) -> list[sqlite3.Row]:
     if token is None:
         token = conn.execute("SELECT is_spot_only FROM tokens WHERE id = ?", (token_id,)).fetchone()
@@ -237,11 +252,14 @@ def get_snapshot_history(
         WHERE token_id = ? AND interval = '1h'
     """
     kline_params: list[Any] = [token_id]
-    if since_days is not None:
+    if chart_days:
+        kline_query += _chart_start("open_time", "spot_klines", " AND interval = '1h'")
+        kline_params.extend((f"-{chart_days} days", token_id))
+    elif since_days is not None:
         kline_query += " AND open_time >= ?"
         kline_params.append(cutoff_iso(days=since_days))
     kline_query += " ORDER BY open_time ASC"
-    if since_days is None:
+    if since_days is None and not chart_days:
         kline_query += " LIMIT ?"
         kline_params.append(limit)
     kline_rows = conn.execute(kline_query, kline_params).fetchall() if is_spot_only else []
@@ -261,7 +279,13 @@ def get_snapshot_history(
             for kr in kline_rows
         ]  # type: ignore[return-value]
 
-    if since_days is not None:
+    if chart_days:
+        rows = conn.execute(
+            "SELECT * FROM snapshots WHERE token_id = ?"
+            + _chart_start("captured_at", "snapshots") + " ORDER BY captured_at ASC",
+            (token_id, f"-{chart_days} days", token_id),
+        ).fetchall()
+    elif since_days is not None:
         since = cutoff_iso(days=since_days)
         rows = conn.execute(
             """

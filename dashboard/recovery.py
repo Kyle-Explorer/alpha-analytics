@@ -31,11 +31,11 @@ class DashboardReads:
         st.session_state.pop("_analysis_fast_reads", None)
 
     def load(self, section: str, query: Callable[[], T], *, token_id: int | None = None,
-             ttl: int = 0) -> T:
+             ttl: int = 0, window_days: int | None = None) -> T:
         if not self.remote:
             return query()
         key = "_last_read_" + section
-        identity = (self.scope, token_id)
+        identity = (self.scope, token_id, window_days)
         cached = st.session_state.get(key)
         if cached and cached[0] != identity:
             cached = None
@@ -51,7 +51,8 @@ class DashboardReads:
                 return hit[2][2]
         if not self.offline or not cached:
             try:
-                data = query()
+                with st.spinner(f"正在读取{section}…"):
+                    data = query()
             except ValueError as exc:
                 if not transient_turso_error(exc) or not cached:
                     raise

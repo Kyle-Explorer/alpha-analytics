@@ -6,6 +6,7 @@ from typing import Any
 import streamlit as st
 
 from db.backends import transient_turso_error
+from db.dashboard_reads import dashboard_read
 
 SELECTED_TOKEN_META_KEY = "dashboard_selected_token_id"
 TOKEN_VIEW_COUNTS_META_KEY = "dashboard_token_view_counts"
@@ -13,7 +14,7 @@ FREQUENT_TOKEN_LIMIT = 50
 
 
 def load_token_view_counts(db) -> dict[int, int]:
-    with db.connect() as conn:
+    with dashboard_read(db) as conn:
         raw = db.get_meta(conn, TOKEN_VIEW_COUNTS_META_KEY)
     if not raw:
         return {}
@@ -249,7 +250,7 @@ def _active_replacement_id(conn, token_id: int) -> int | None:
 
 
 def load_selected_token_id(db) -> int | None:
-    with db.connect() as conn:
+    with dashboard_read(db) as conn:
         raw = db.get_meta(conn, SELECTED_TOKEN_META_KEY)
         if raw and str(raw).isdigit():
             preferred = int(raw)
@@ -340,8 +341,11 @@ def pick_token(
     remember: bool = True,
     track_views: bool = False,
     frequent_limit: int = FREQUENT_TOKEN_LIMIT,
+    defer_writes: bool = False,
 ) -> Any | None:
     """Searchable token picker with cross-session memory."""
+    if defer_writes:
+        st.session_state.pop(f"{scope_key}_pending_view", None)
     if not tokens:
         return None
 
@@ -443,13 +447,22 @@ def pick_token(
             picked_label = st.selectbox(label, labels, index=default_index, key=f"{scope_key}_select")
             picked_id = ids[labels.index(picked_label)]
 
-    if remember:
-        save_selected_token_id(db, picked_id)
-
-    if track_views:
-        _record_view_if_switched(db, picked_id, scope_key)
+    if not defer_writes:
+        if remember:
+            save_selected_token_id(db, picked_id)
+        if track_views:
+            _record_view_if_switched(db, picked_id, scope_key)
+    elif remember and track_views:
+        st.session_state[f"{scope_key}_pending_view"] = picked_id
 
     return by_id[picked_id]
+
+
+def save_pending_view(db, scope_key: str):
+    picked_id = st.session_state.pop(f"{scope_key}_pending_view", None)
+    if picked_id is not None:
+        save_selected_token_id(db, picked_id)
+        _record_view_if_switched(db, picked_id, scope_key)
 
 
 def pick_watchlist_candidate(
