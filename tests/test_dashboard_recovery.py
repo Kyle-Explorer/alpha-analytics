@@ -22,7 +22,7 @@ def dashboard(tmp_path, monkeypatch):
 
     db = Database(tmp_path / "unused.db", turso_url=f"libsql://{tmp_path.name}.invalid",
                   turso_auth_token="test")
-    faults = SimpleNamespace(remaining=0, match="", failures=0, opens=0, writes=0, error=TLS)
+    faults = SimpleNamespace(queries=[], remaining=0, match="", failures=0, opens=0, writes=0, error=TLS)
 
     class Local:
         def __init__(self):
@@ -30,6 +30,7 @@ def dashboard(tmp_path, monkeypatch):
 
         def execute(self, sql, params=()):
             query = " ".join(sql.split())
+            faults.queries.append(query)
             if not query.startswith("SELECT"):
                 faults.writes += 1
             if faults.remaining and faults.match in query:
@@ -126,7 +127,7 @@ def test_detail_cache_never_crosses_tokens(dashboard):
     assert not app.exception and app.get("plotly_chart")
     faults.match = "SELECT * FROM harvest_scores"
     faults.remaining = 10
-    app.run()
+    app.button(key="analysis_refresh").click().run()
     assert not app.exception and any("只读缓存" in x.value for x in app.warning)
     assert app.get("plotly_chart")
     app.text_input(key="analysis_search").set_value("BBB").run()
@@ -194,3 +195,91 @@ def test_transaction_never_reconnected(dashboard):
         conn.execute("BEGIN")
         conn.execute("SELECT 1")
     assert faults.failures == 1
+
+
+def test_chart_reruns_and_revision_invalidation(dashboard):
+    db, faults = dashboard
+    baseline = faults.opens
+    app = AppTest.from_file(str(APP), default_timeout=30).run()
+    assert not app.exception and faults.opens == baseline + 1
+    faults.queries.clear()
+    app.radio(key="analysis_time_range").set_value("30m").run()
+    assert not app.exception and app.get("plotly_chart")
+    assert faults.opens == baseline + 2 and len(faults.queries) <= 4
+    assert all("FROM snapshots" not in q for q in faults.queries)
+    for key in ("cloud_collector_capture_at", "cloud_repair_capture_at", "cloud_analyzed_capture_at"):
+        with db.connect() as conn:
+            db.set_meta(conn, key, now_iso())
+        faults.queries.clear()
+        app.run()
+        assert not app.exception and any("FROM snapshots" in q for q in faults.queries)
+    faults.queries.clear()
+    app.button(key="analysis_refresh").click().run()
+    assert not app.exception and any("FROM snapshots" in q for q in faults.queries)
+
+
+def test_fast_read_expiry_and_isolation(dashboard, monkeypatch):
+    from dashboard import recovery
+    db, _ = dashboard
+    session = {}
+    clock = [0.0]
+    monkeypatch.setattr(recovery, "st", SimpleNamespace(session_state=session))
+    monkeypatch.setattr(recovery, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    def get(tid):
+        reads = recovery.DashboardReads(db)
+        reads.revision = ("revision",)
+        return reads.load("detail", object, token_id=tid, ttl=30)
+
+    first = get(1)
+    assert get(1) is first and get(2) is not first
+    clock[0] = 31
+    other = get(1)
+    assert other is not first
+    for i in (2, 3, 4):
+        get(i)
+    assert get(1) is not other
+    current = get(1)
+    recovery.DashboardReads.invalidate()
+    assert get(1) is not current
+
+
+def test_dashboard_schema_requires_completed_migration_and_matching_ddl(dashboard):
+    db, faults = dashboard
+    key = backends.schema_init_key(db.db_path, db.turso_url, db.turso_auth_token)
+
+    def start():
+        Database._initialized_paths.discard(key)
+        faults.queries.clear()
+        db.init_schema(dashboard=True)
+        return len(faults.queries)
+
+    assert start() > 1
+    assert start() == 1
+    with db.connect() as conn:
+        conn.execute("CREATE TABLE ddl_changed (id INTEGER)")
+    assert start() > 1
+    assert start() == 1
+    with db.connect() as conn:
+        db.set_meta(conn, "dashboard_schema_stamp", "old")
+    assert start() > 1
+
+
+def test_render_connections_only_reuse_idle_matching_handles(dashboard):
+    db, faults = dashboard
+    with backends.dashboard_connections():
+        with db.connect() as first:
+            with db.connect() as nested:
+                assert nested is not first
+        with db.connect() as next_block:
+            assert next_block is nested
+        db.turso_auth_token = "different"
+        with db.connect() as other:
+            assert other is not next_block
+        faults.remaining = 3
+        with pytest.raises(ValueError), db.connect() as broken:
+            broken.execute("SELECT 1")
+        with db.connect() as recovered:
+            assert recovered is not broken
+    with backends.dashboard_connections(), db.connect() as second:
+        assert second is not recovered

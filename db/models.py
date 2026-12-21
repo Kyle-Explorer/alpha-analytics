@@ -7,6 +7,7 @@ code. Leaving Alpha is modeled with ``offline=1`` (soft hide); historical
 snapshots and events are kept for re-list reference.
 """
 
+import hashlib
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -217,18 +218,48 @@ class Database:
         ) as conn:
             yield conn  # type: ignore[misc]
 
-    def init_schema(self) -> None:
+    def init_schema(self, *, dashboard: bool = False) -> None:
         key = schema_init_key(self.db_path, self.turso_url, self.turso_auth_token)
         if key in Database._initialized_paths:
             return
         sql = SCHEMA_PATH.read_text(encoding="utf-8")
         remote = self.uses_turso
         sql = prepare_schema_script(sql, is_remote=remote)
+        stamp = None
+        if remote and dashboard:
+            # Only skip a previously completed dashboard bootstrap, and only
+            # while both the migration sources and the remote DDL are unchanged.
+            stamp = hashlib.sha256(
+                sql.encode() + Path(__file__).with_name("migrate.py").read_bytes()
+            ).hexdigest()
+            with self.connect() as conn:
+                try:
+                    ready = conn.execute(
+                        "SELECT 1 FROM app_meta, pragma_schema_version "
+                        "WHERE key = 'dashboard_schema_stamp' AND value = ? || ':' || schema_version",
+                        (stamp,),
+                    ).fetchone()
+                except ValueError as exc:
+                    message = str(exc).lower()
+                    if "no such table: pragma_schema_version" in message:
+                        stamp = None
+                    elif "no such table: app_meta" not in message:
+                        raise
+                    ready = None
+            if ready:
+                Database._initialized_paths.add(key)
+                return
         with self.connect() as conn:
             if remote:
                 conn.execute("PRAGMA foreign_keys = ON")
             conn.executescript(sql)
             migrate_schema(conn)
+            if stamp:
+                conn.execute(
+                    "INSERT OR REPLACE INTO app_meta(key, value) "
+                    "SELECT 'dashboard_schema_stamp', ? || ':' || schema_version FROM pragma_schema_version",
+                    (stamp,),
+                )
         Database._initialized_paths.add(key)
 
     def get_json_meta(self, conn: sqlite3.Connection, key: str) -> dict[str, Any] | None:
@@ -510,9 +541,11 @@ class Database:
         token_id: int,
         limit: int = 500,
         since_days: int | None = None,
+        *,
+        token=None,
     ) -> list[sqlite3.Row]:
         return snapshot_repo.get_snapshot_history(
-            conn, token_id, limit=limit, since_days=since_days
+            conn, token_id, limit=limit, since_days=since_days, token=token
         )
 
     def get_events_for_token(
@@ -677,12 +710,12 @@ class Database:
         return scores_repo.get_futures_probability_history(conn, token_id, limit=limit)
 
 
-def get_db(config: dict[str, Any] | None = None) -> Database:
+def get_db(config: dict[str, Any] | None = None, *, dashboard: bool = False) -> Database:
     cfg = config or load_config()
     db_path = ROOT / cfg["database"]["path"]
     turso_url, turso_token = turso_credentials_from_config(cfg)
     if (is_serverless_mode(cfg) or turso_url or turso_token) and not (turso_url and turso_token):
         raise RuntimeError("Both TURSO_DATABASE_URL and TURSO_AUTH_TOKEN are required")
     db = Database(db_path, turso_url=turso_url, turso_auth_token=turso_token)
-    db.init_schema()
+    db.init_schema(dashboard=dashboard)
     return db

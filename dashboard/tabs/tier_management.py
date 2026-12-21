@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from collector.tier_manager import tier_assignment_standards, tier0_default_interval_minutes, token_collect_interval_minutes
+from dashboard.recovery import DashboardReads
 from dashboard.tier_editor import TIER_OPTIONS
 
 _TIER_LABEL_RE = re.compile(r"^(\d+)级")
@@ -136,4 +137,5 @@ def render_tier_management_tab(db, config, tier_labels: dict):
                 else:
                     db.set_token_tier(conn, row["id"], int(new_tier), locked=True)
             st.success(f"{row['symbol']} → {tier_labels.get(new_tier, new_tier)}")
+            DashboardReads.invalidate()
             st.rerun()

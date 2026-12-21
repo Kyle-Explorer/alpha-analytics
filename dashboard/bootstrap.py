@@ -13,4 +13,4 @@ def cached_config_labels():
 
 def init_db():
     config, labels = cached_config_labels()
-    return get_db(config), config, labels
+    return get_db(config, dashboard=True), config, labels

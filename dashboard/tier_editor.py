@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from collector.tier_manager import DEFAULT_TIER0_INTERVAL_MINUTES, token_collect_interval_minutes
+from dashboard.recovery import DashboardReads
 
 TIER_OPTIONS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
@@ -105,6 +106,7 @@ def render_tier_batch_editor(
                 changed += 1
             if changed:
                 st.success(f"已更新 {changed} 个代币的采集等级")
+                DashboardReads.invalidate()
                 st.rerun()
             else:
                 st.info("没有变更")
@@ -159,4 +161,5 @@ def render_single_token_tier_editor(
             else:
                 db.set_token_tier(conn, token_id, int(new_tier), locked=True)
         st.success(f"已保存 {token['symbol']} → {tier_labels.get(new_tier, new_tier)}")
+        DashboardReads.invalidate()
         st.rerun()

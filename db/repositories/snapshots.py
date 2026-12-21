@@ -225,28 +225,12 @@ def get_snapshot_history(
     token_id: int,
     limit: int = 500,
     since_days: int | None = None,
+    *,
+    token=None,
 ) -> list[sqlite3.Row]:
-    token = conn.execute(
-        """
-        SELECT is_spot_only, spot_pair,
-               COALESCE(graduated_spot, 0) AS graduated_spot,
-               COALESCE(is_manual, 0) AS is_manual
-        FROM tokens WHERE id = ?
-        """,
-        (token_id,),
-    ).fetchone()
+    if token is None:
+        token = conn.execute("SELECT is_spot_only FROM tokens WHERE id = ?", (token_id,)).fetchone()
     is_spot_only = bool(token and int(token["is_spot_only"] or 0) == 1)
-    # Graduated / manual Alpha-style tokens prefer snapshot history unless explicitly
-    # switched to spot-price mode (is_spot_only=1).
-    prefer_alpha_history = bool(
-        token
-        and not is_spot_only
-        and (
-            int(token["graduated_spot"] or 0) == 1
-            or int(token["is_manual"] or 0) == 1
-        )
-    )
-
     kline_query = """
         SELECT open_time AS captured_at, close AS price, volume AS volume_24h
         FROM spot_klines
@@ -260,7 +244,7 @@ def get_snapshot_history(
     if since_days is None:
         kline_query += " LIMIT ?"
         kline_params.append(limit)
-    kline_rows = conn.execute(kline_query, kline_params).fetchall()
+    kline_rows = conn.execute(kline_query, kline_params).fetchall() if is_spot_only else []
 
     if is_spot_only and kline_rows:
         return [
@@ -298,32 +282,12 @@ def get_snapshot_history(
             (token_id, limit),
         ).fetchall()
 
-    has_onchain = any(
-        r["top10_pct"] is not None or r["holders"] is not None for r in rows
-    )
-    # Prefer snapshot rows only when chain/Alpha metrics exist; otherwise fall back to klines.
-    if has_onchain and (prefer_alpha_history or not is_spot_only):
+    # For non-spot tokens, klines are a fallback only when there are no
+    # snapshots at all. Never download a second full series just to discard it.
+    if rows or is_spot_only:
         return rows
-
-    kline_query = """
-        SELECT open_time AS captured_at, close AS price, volume AS volume_24h
-        FROM spot_klines
-        WHERE token_id = ? AND interval = '1h'
-    """
-    kline_params: list[Any] = [token_id]
-    if since_days is not None:
-        kline_query += " AND open_time >= ?"
-        kline_params.append(cutoff_iso(days=since_days))
-    kline_query += " ORDER BY open_time ASC"
-    if since_days is None:
-        kline_query += " LIMIT ?"
-        kline_params.append(limit)
-
     kline_rows = conn.execute(kline_query, kline_params).fetchall()
-    if not kline_rows:
-        return rows
-
-    if not rows:
+    if kline_rows:
         merged: list[dict[str, Any]] = []
         for kr in kline_rows:
             merged.append(

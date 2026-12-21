@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import streamlit as st
@@ -12,6 +14,7 @@ if str(ROOT) not in sys.path:
 from collector.cloud_cycle import QUALITY
 from collector.tier_manager import is_in_bootstrap
 from dashboard.bootstrap import init_db
+from dashboard.db_cache import dashboard_metadata, metadata_revision
 from dashboard.nav import apply_pending_navigation
 from dashboard.recovery import DashboardReads
 from dashboard.sidebar_chrome import inject_sidebar_chrome
@@ -29,7 +32,8 @@ from dashboard.tabs.spot_universe import render_spot_universe_tab
 from dashboard.tabs.strategy_boards import render_strategy_boards_tab
 from dashboard.tabs.tier_management import render_tier_management_tab
 from dashboard.tabs.watchlist import render_watchlist_tab
-from db.backends import transient_turso_error
+from db.backends import dashboard_connections, transient_turso_error
+from db.timezone import now_datetime, parse_ts
 
 
 def _apply_analysis_jump_from_query(db) -> None:
@@ -50,7 +54,8 @@ def main() -> None:
     )
     inject_sidebar_chrome()
     try:
-        _render_dashboard()
+        with dashboard_connections():
+            _render_dashboard()
     except ValueError as exc:
         if not transient_turso_error(exc):
             raise
@@ -78,9 +83,21 @@ def _render_dashboard() -> None:
 
     try:
         with db.connect() as conn:
-            bootstrap = is_in_bootstrap(conn, db, config)
-            bootstrap_started = db.get_meta(conn, "bootstrap_started_at")
-            quality = db.get_json_meta(conn, QUALITY) if db.uses_turso else None
+            if db.uses_turso:
+                meta = dashboard_metadata(conn)
+                reads.revision = metadata_revision(meta)
+                bootstrap_started = meta.get("bootstrap_started_at")
+                started = parse_ts(bootstrap_started)
+                days = config.get("collector", {}).get("bootstrap_days", 7)
+                bootstrap = bool(started and now_datetime() < started + timedelta(days=days))
+                try:
+                    quality = json.loads(meta.get(QUALITY) or "null")
+                except json.JSONDecodeError:
+                    quality = None
+            else:
+                bootstrap = is_in_bootstrap(conn, db, config)
+                bootstrap_started = db.get_meta(conn, "bootstrap_started_at")
+                quality = None
     except ValueError as exc:
         if not db.uses_turso or not transient_turso_error(exc):
             raise
