@@ -1,14 +1,8 @@
-# Lightweight scheduled wrapper — dispatches the main collector workflow.
-# GitHub schedule on long jobs is unreliable; a fast tick + workflow_dispatch
-# is easier to observe in Actions and re-registers via cron on this file.
+# Compatibility for existing manual workflow_dispatch callers only.
 name: Alpha collector schedule
 
 on:
-  schedule:
-    - cron: "17,47 * * * *"
   workflow_dispatch:
-  repository_dispatch:
-    types: [alpha-collect]
 
 permissions:
   actions: write

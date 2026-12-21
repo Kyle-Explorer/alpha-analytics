@@ -14,15 +14,7 @@
 
 ### Turso / 无服务器（GitHub Actions）
 
-- 工作流：`collect-trigger.yml`（UTC `:17`/`:47` 定时触发）→ `collect.yml`（`scheduler.py --once` + `alerts.py --check-only`）、`daily_report.yml`（北京时间约 09:17 日报）。
-- Actions 里 **Alpha collector schedule** 应出现 `schedule` 事件；**Alpha collector** 为被触发的 `workflow_dispatch`（属正常）。
-- GitHub `schedule` 可能**延迟**（本库日报曾晚 ~5h）或在高负载下**丢弃**队列任务（官方文档描述，Runs API 看不到被丢刻度）。若长时间无 `schedule`，改 `collect-trigger.yml` 的 cron 或见 [09-troubleshooting.md](09-troubleshooting.md)。单轮采集含 Turso 评分常 **50–60 分钟**，workflow `timeout-minutes` 已设 **90**。
-- 在仓库 Secrets 配置：`TURSO_DATABASE_URL`、`TURSO_AUTH_TOKEN`、以及 `ALPHA_SMTP_*`（或沿用 `ALERTS_SMTP_*` 于本机）。
-- Actions 环境变量：`ALPHA_PROXY_ENABLED=false`、`ALPHA_SERVERLESS=true`（已写入 workflow）。
-- 本机若存在 **`.env`**，`start_all.sh` 会自动加载，看板与采集器连 **Turso**（与 Actions 同库）；删掉 `.env` 则退回本地 `data/alpha_analytics.db`。
-- 仅开看板且不跑 `start_all.sh` 时：`set -a && source .env && set +a` 后再 `streamlit run dashboard/app.py`。
-- 工作流：`collect.yml`（约每 30min 采集）、`lifecycle.yml`（每日 lifecycle 推断）、`daily_report.yml`（每日约 09:17 日报）。
-- 正式库迁移步骤（瘦身 + `turso db create --from-file`）：`bash scripts/migrate_to_turso.sh`
+请按 [云端采集和验收](11-cloud-collection.md) 配置。collect.yml 负责采集，analyze.yml 负责事件和评分。原生定时可能延迟，需要独立时钟兜底。Mac 设置 Turso 环境变量后只启动看板和备用采集器。
 
 ## VPS 部署要点
 

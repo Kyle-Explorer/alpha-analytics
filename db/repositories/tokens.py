@@ -326,37 +326,32 @@ def upsert_spot_klines(
     from db.timezone import APP_TZ
     from datetime import datetime
 
-    count = 0
+    values = []
     for row in klines:
         if len(row) < 6:
             continue
-        open_ms = int(row[0])
-        open_time = datetime.fromtimestamp(open_ms / 1000, tz=APP_TZ).replace(microsecond=0).isoformat()
+        opened = datetime.fromtimestamp(int(row[0]) / 1000, tz=APP_TZ).replace(microsecond=0)
+        values.append((token_id, interval, opened.isoformat(), *(float(v) for v in row[1:6])))
+
+    # A rolling 500-candle response overlaps almost entirely with the last one.
+    for offset in range(0, len(values), 100):
+        batch = values[offset:offset + 100]
+        placeholders = ",".join(["(?,?,?,?,?,?,?,?)"] * len(batch))
         conn.execute(
-            """
+            f"""
             INSERT INTO spot_klines (
                 token_id, interval, open_time, open, high, low, close, volume
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES {placeholders}
             ON CONFLICT(token_id, interval, open_time) DO UPDATE SET
-                open = excluded.open,
-                high = excluded.high,
-                low = excluded.low,
-                close = excluded.close,
-                volume = excluded.volume
+                open = excluded.open, high = excluded.high, low = excluded.low,
+                close = excluded.close, volume = excluded.volume
+            WHERE (open, high, low, close, volume) IS NOT
+                  (excluded.open, excluded.high, excluded.low, excluded.close, excluded.volume)
             """,
-            (
-                token_id,
-                interval,
-                open_time,
-                float(row[1]),
-                float(row[2]),
-                float(row[3]),
-                float(row[4]),
-                float(row[5]),
-            ),
+            tuple(v for row in batch for v in row),
         )
-        count += 1
-    return count
+    return len(values)
+
 
 def get_token_by_contract(
     conn: sqlite3.Connection, chain_id: str, contract_address: str

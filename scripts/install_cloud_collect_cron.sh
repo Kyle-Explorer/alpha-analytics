@@ -1,17 +1,36 @@
 #!/usr/bin/env bash
-# Install UTC crontab entries that dispatch GitHub collector (fallback when GitHub schedule is silent).
-# Requires: gh auth login with workflow scope. Mac must be awake at tick times.
+# Install/remove only our own entry. No database or project dependencies on this host.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MARKER="# alpha-analytics cloud collect"
-TMP="$(mktemp)"
-(crontab -l 2>/dev/null | grep -v "$MARKER" | grep -v "trigger_cloud_collect.sh" || true) >"$TMP"
-{
-  cat "$TMP"
-  echo "$MARKER"
-  echo "17,47 * * * * TZ=UTC $ROOT/scripts/trigger_cloud_collect.sh >>$ROOT/logs/cloud_trigger_cron.log 2>&1"
-} | crontab -
-rm -f "$TMP"
-mkdir -p "$ROOT/logs"
-echo "Installed UTC crontab 17,47 * * * * -> scripts/trigger_cloud_collect.sh"
-crontab -l | grep -A1 "$MARKER" || true
+case "${1:-}" in
+  ""|--remove) ;;
+  *) echo "Usage: $0 [--remove]" >&2; exit 2 ;;
+esac
+case "$ROOT" in
+  *"'"*|*"%"*|*$'\n'*) echo "Unsupported cron path" >&2; exit 2 ;;
+esac
+if [[ "${1:-}" != --remove ]]; then
+  mkdir -p "$ROOT/logs"
+  "$ROOT/scripts/trigger_cloud_collect.sh" --dry-run
+fi
+umask 077
+tmp="$(mktemp -d)"
+trap 'rm -f "$tmp/old" "$tmp/err" "$tmp/new"; rmdir "$tmp"' EXIT
+if ! LC_ALL=C crontab -l >"$tmp/old" 2>"$tmp/err"; then
+  if ! grep -qi 'no crontab for' "$tmp/err"; then
+    cat "$tmp/err" >&2
+    exit 1
+  fi
+fi
+awk -v marker="$MARKER" '
+  $0 == marker { old = 1; next }
+  old && /trigger_cloud_collect[.]sh/ { old = 0; next }
+  { old = 0; print }
+' "$tmp/old" >"$tmp/new"
+if [[ "${1:-}" != --remove ]]; then
+  echo "$MARKER" >>"$tmp/new"
+  echo "*/5 * * * * '$ROOT/scripts/trigger_cloud_collect.sh' >>'$ROOT/logs/cloud_trigger_cron.log' 2>&1" >>"$tmp/new"
+fi
+crontab "$tmp/new"
+echo "Updated cloud collector cron."

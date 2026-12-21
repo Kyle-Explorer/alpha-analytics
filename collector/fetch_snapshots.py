@@ -158,6 +158,8 @@ def build_snapshot(
     captured_at: str,
     funding_data: dict[str, Any] | None = None,
     previous_funding: dict[str, Any] | None = None,
+    *,
+    allow_fallback: bool = True,
 ) -> dict:
     top10 = parse_float(dynamic_data.get("top10HoldersPercentage"))
     if top10 is None:
@@ -204,7 +206,7 @@ def build_snapshot(
         "futures_ls_account_ratio": parse_float(funding.get("futures_ls_account_ratio")),
         "futures_ls_position_ratio": parse_float(funding.get("futures_ls_position_ratio")),
     }
-    return apply_funding_fallback(snapshot, previous_funding)
+    return apply_funding_fallback(snapshot, previous_funding) if allow_fallback else snapshot
 
 
 def enrich_graduated_with_spot_klines(
@@ -241,9 +243,11 @@ def enrich_graduated_with_spot_klines(
 
 
 def _is_graduated_alpha_style(token_row) -> bool:
-    return int(token_row.get("graduated_spot") or 0) == 1 and int(
-        token_row.get("is_spot_only") or 0
-    ) == 0
+    return (
+        "graduated_spot" in token_row.keys()
+        and int(token_row["graduated_spot"] or 0) == 1
+        and not token_row["is_spot_only"]
+    )
 
 
 def collect_spot_only_snapshot(
@@ -267,9 +271,12 @@ def collect_spot_only_snapshot(
     spot_pair = resolved
     token_id = int(token_row["id"])
     klines = client.fetch_spot_klines(spot_pair, interval="1h", limit=500)
+    if not klines:
+        raise ValueError("Empty spot kline response")
     fut_symbol = spot_base_from_pair(spot_pair)
     has_futures = client.has_futures(fut_symbol)
-    if has_futures is None:
+    catalog_missing = has_futures is None
+    if catalog_missing:
         def _prev_futures(c):
             prev_snap = c.execute(
                 """
@@ -285,7 +292,7 @@ def collect_spot_only_snapshot(
         else:
             with db.connect() as inner:
                 has_futures = _prev_futures(inner)
-        if not has_futures:
+        if not has_futures and not db.uses_turso:
             client._futures_symbols = None
             retry = client.has_futures(fut_symbol)
             if retry is not None:
@@ -297,7 +304,7 @@ def collect_spot_only_snapshot(
     )
 
     def _write(c):
-        previous_funding = db.get_previous_funding_fields(c, token_id) if has_futures else {}
+        previous_funding = db.get_previous_funding_fields(c, token_id) if has_futures and not db.uses_turso else {}
         db.upsert_spot_klines(c, token_id, klines, interval="1h")
         price = float(klines[-1][4]) if klines else None
         volume = float(klines[-1][5]) if klines else None
@@ -322,7 +329,10 @@ def collect_spot_only_snapshot(
                     "futures_ls_position_ratio": parse_float(funding.get("futures_ls_position_ratio")),
                 }
             )
-        snapshot = apply_funding_fallback(snapshot, previous_funding)
+        if not db.uses_turso:
+            snapshot = apply_funding_fallback(snapshot, previous_funding)
+        elif catalog_missing:
+            snapshot["snapshot_source"] = "live_no_futures_catalog"
         db.insert_snapshot(c, snapshot)
         db.mark_token_collected(c, token_id, captured_at)
         return snapshot
@@ -631,7 +641,9 @@ def backfill_spot_only_has_futures(
             client.close()
 
 
-def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) -> int:
+def fetch_snapshots(
+    config_path: Path | None = None, skip_events: bool = False, *, stats_out: dict | None = None,
+) -> int:
     config = load_config(config_path)
     db = get_db(config)
     collector_cfg = config.get("collector") or {}
@@ -644,7 +656,8 @@ def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) 
 
     def _collection_body() -> int:
         nonlocal deadline
-        sync_token_list(config_path)
+        synced = sync_token_list(config_path)
+        cloud = is_serverless_mode(config)
 
         try:
             spot_stats = sync_spot_universe(config_path)
@@ -674,14 +687,16 @@ def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) 
             logger.warning(
                 "Futures exchangeInfo unavailable; preserving prior has_futures per token"
             )
-        client.load_funding_intervals()
-        client.load_premium_index()
+        if futures_ok:
+            client.load_funding_intervals()
+            client.load_premium_index()
         client.load_spot_onboard_dates()
 
         with db.connect() as conn:
             bootstrap = is_in_bootstrap(conn, db, config)
             due_tokens, stats = select_tokens_for_collection(conn, db, config, bootstrap)
-            if is_serverless_mode(config) and not client.spot_exchange_catalog_available():
+            spot_ok = not cloud or client.spot_exchange_catalog_available()
+            if not spot_ok:
                 before = len(due_tokens)
                 due_tokens = [
                     t for t in due_tokens if int(t["is_spot_only"] or 0) == 0
@@ -697,6 +712,16 @@ def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) 
                     stats["due"] = len(due_tokens)
                     stats["deferred_spot_rest"] = deferred
             estimate = estimate_daily_api_calls(due_tokens, config)
+            previous_flags = {}
+            if not futures_ok and cloud:
+                previous_flags = {
+                    row["id"]: bool(row["flag"])
+                    for row in conn.execute("""
+                        SELECT t.id, (SELECT has_futures FROM snapshots
+                            WHERE token_id = t.id ORDER BY captured_at DESC LIMIT 1) AS flag
+                        FROM tokens t WHERE t.tier < 10
+                    """).fetchall()
+                }
 
         loop_start = time.monotonic()
         deadline = (
@@ -708,6 +733,7 @@ def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) 
         count = 0
         errors = 0
         consecutive_failures = 0
+        deferred_budget = 0
         logger.info(
             "Collection mode: %s | due=%s/%s | est. dynamic calls/day≈%s",
             "bootstrap" if bootstrap else "tiered",
@@ -735,7 +761,7 @@ def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) 
 
         try:
             if not aborted_reason:
-                for token in due_tokens:
+                for index, token in enumerate(due_tokens):
                     aborted_reason = evaluate_cycle_abort(
                         now_monotonic=time.monotonic(),
                         deadline=deadline,
@@ -756,6 +782,14 @@ def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) 
                             consecutive_failures,
                             time.monotonic() - cycle_t0,
                         )
+                        break
+
+                    # Yield a large backlog cleanly before the hard timeout. Untouched
+                    # tokens remain due. Never mask an abort or a streak of failures.
+                    if (cloud and count and not consecutive_failures and deadline
+                            and cycle_timeout_minutes >= 5 and time.monotonic() >= deadline - 120):
+                        deferred_budget = len(due_tokens) - index
+                        logger.warning("Cycle budget: leaving %s tokens due", deferred_budget)
                         break
 
                     if int(token["is_spot_only"] or 0) == 1:
@@ -809,7 +843,8 @@ def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) 
                             token["contract_address"],
                         )
                         fut_symbol = futures_lookup_symbol(token, list_data)
-                        has_futures = client.has_futures(fut_symbol)
+                        has_futures = (previous_flags.get(token["id"], False)
+                                       if cloud and not futures_ok else client.has_futures(fut_symbol))
                         if has_futures is None:
                             with db.connect() as conn:
                                 prev_snap = conn.execute(
@@ -822,13 +857,13 @@ def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) 
                             has_futures = bool(prev_snap and prev_snap["has_futures"] == 1)
                         funding_data = (
                             client.get_futures_funding(fut_symbol, include_settled_rate=True)
-                            if has_futures
+                            if has_futures and futures_ok
                             else None
                         )
                         with db.connect() as conn:
                             previous_funding = (
                                 db.get_previous_funding_fields(conn, token["id"])
-                                if has_futures
+                                if has_futures and not cloud
                                 else {}
                             )
                             snapshot = build_snapshot(
@@ -839,11 +874,16 @@ def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) 
                                 captured_at,
                                 funding_data,
                                 previous_funding,
+                                allow_fallback=not cloud,
                             )
+                            if cloud and not futures_ok:
+                                snapshot["snapshot_source"] = "live_no_futures_catalog"
                             if _is_graduated_alpha_style(token):
                                 snapshot = enrich_graduated_with_spot_klines(
                                     db, client, token, snapshot, conn
                                 )
+                            if cloud and all(snapshot.get(k) is None for k in ("price", "holders", "top10_pct")):
+                                raise ValueError("Empty Alpha observation")
                             db.insert_snapshot(conn, snapshot)
                             db.mark_token_collected(conn, token["id"], captured_at)
                             update_token_listing_dates(
@@ -855,6 +895,7 @@ def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) 
                                 snapshot=snapshot,
                                 client=client,
                                 captured_at=captured_at,
+                                existing=token if cloud else None,
                             )
                         count += 1
                         consecutive_failures = 0
@@ -927,8 +968,8 @@ def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) 
                             grad_stats.get("redistributed"),
                         )
                     auto_assign_tiers(conn, db, config)
-                    db.backfill_listing_dates_from_snapshots(conn)
-                    if not is_serverless_mode(config):
+                    if not cloud:
+                        db.backfill_listing_dates_from_snapshots(conn)
                         lifecycle_stats = resolve_all_lifecycle_reasons(conn)
                         if lifecycle_stats.get("total"):
                             logger.info(
@@ -943,6 +984,7 @@ def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) 
                             "Lifecycle reasons skipped (serverless); use collector/lifecycle_batch.py daily"
                         )
 
+            if not aborted_reason and not cloud:
                 backfilled = backfill_latest_funding(db, config, client=client)
                 if backfilled:
                     logger.info("Backfilled funding fields on %s latest snapshots", backfilled)
@@ -957,6 +999,14 @@ def fetch_snapshots(config_path: Path | None = None, skip_events: bool = False) 
                     )
         finally:
             client.close()
+
+        if stats_out is not None:
+            stats_out.update(
+                captured_at=captured_at, due=len(due_tokens), captured=count, errors=errors,
+                deferred_spot=stats.get("deferred_spot_rest", 0), futures_ok=futures_ok,
+                spot_ok=spot_ok, abort=aborted_reason, synced=synced, deferred_budget=deferred_budget,
+                degraded=bool(not spot_ok or not futures_ok or not synced or count < len(due_tokens)),
+            )
 
         if aborted_reason:
             record_collector_abort(aborted_reason, count, errors, config_path)

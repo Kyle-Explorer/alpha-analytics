@@ -48,16 +48,23 @@ def detect_for_token(db, conn, token_row, strategy: dict[str, Any]) -> list[str]
     if len(snapshots) < 2:
         return []
 
+    return detect_from_history(
+        db, conn, token_row, strategy, snapshots[0], snapshots[1],
+        get_snapshots_since(conn, token_id, days=7),
+    )
+
+
+def detect_from_history(db, conn, token_row, strategy, latest, previous, week_snaps) -> list[str]:
     ctx = DetectionContext(
         db=db,
         conn=conn,
         token_row=token_row,
         strategy=strategy,
-        latest=snapshots[0],
-        previous=snapshots[1],
-        week_snaps=get_snapshots_since(conn, token_id, days=7),
+        latest=latest,
+        previous=previous,
+        week_snaps=week_snaps,
         symbol=token_row["symbol"],
-        token_id=token_id,
+        token_id=token_row["id"],
     )
     detected: list[str] = []
     for detector in EVENT_DETECTORS:

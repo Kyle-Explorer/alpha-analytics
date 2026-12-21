@@ -126,14 +126,16 @@ def enrich_table_rows_bulk(
         for item in items
         if item.get("token_id") is not None and item.get("has_futures") == 1
     ]
-    funding_map = batch_previous_funding_fields_map(conn, funding_ids)
+    # Cloud rows retain missing metrics rather than silently borrowing older observations.
+    remote = getattr(conn, "is_remote", False)
+    funding_map = {} if remote else batch_previous_funding_fields_map(conn, funding_ids)
     result: list[dict[str, Any]] = []
     for item in items:
         token_id = item.get("token_id")
         if token_id is not None:
             item["top10_change_24h"] = top10_map.get(int(token_id))
             prev = funding_map.get(int(token_id))
-            if item.get("has_futures") == 1:
+            if not remote and item.get("has_futures") == 1:
                 if prev is None:
                     prev = get_previous_funding_fields(conn, int(token_id))
                 item = coalesce_funding_display(item, prev)

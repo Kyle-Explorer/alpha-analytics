@@ -107,6 +107,7 @@ def _send_message(
         msg["Message-ID"] = make_msgid(domain="alpha-analytics.local")
     message_id = str(msg["Message-ID"])
     to_addrs = tuple(str(addr) for addr in settings["to_addrs"])
+    recipients = "[redacted]" if is_serverless_mode(config) else list(to_addrs)
     try:
         with smtplib.SMTP(settings["host"], settings["port"], timeout=30) as smtp:
             if settings["use_tls"]:
@@ -114,9 +115,10 @@ def _send_message(
             smtp.login(settings["username"], settings["password"])
             smtp.send_message(msg)
     except Exception as exc:
-        print(f"{log_prefix} SMTP failed to {list(to_addrs)} message-id={message_id}: {exc}", file=sys.stderr)
+        reason = type(exc).__name__ if is_serverless_mode(config) else str(exc)
+        print(f"{log_prefix} SMTP failed to {recipients} message-id={message_id}: {reason}", file=sys.stderr)
         return EmailSendResult(sent=False, message_id=message_id, error=str(exc)[:500], to_addrs=to_addrs)
-    print(f"{log_prefix} Email sent to {list(to_addrs)} message-id={message_id}")
+    print(f"{log_prefix} Email sent to {recipients} message-id={message_id}")
     return EmailSendResult(sent=True, message_id=message_id, to_addrs=to_addrs)
 
 

@@ -107,28 +107,7 @@ bash stop_all.sh && bash start_all.sh
 
 ## GitHub Actions 定时采集不出现
 
-**现象**：Actions 里 `Alpha collector` 只有手动的 `workflow_dispatch`，没有 `Alpha collector schedule` 的 `schedule` 事件。
-
-**原因**（官方文档 + 本仓库 API 可对账）：
-
-- **延迟（有据）**：GitHub 写明 schedule 在高负载时可能**推迟**运行，整点前后更易延迟。  
-  出处：[Events — schedule](https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#schedule)、[Troubleshooting workflows](https://docs.github.com/en/actions/how-tos/troubleshoot-workflows)。  
-  本仓库实证：`daily_report` 设 `0 1 * * *`（UTC 01:00），实际 `schedule` 约在 **05:49–05:51 UTC** 才出现 run（延迟约 4h50m），Runs API 里能看到该次 `event=schedule`。
-- **丢弃（官方允许、API 无法单条证明）**：同页写明负载足够高时 **“some queued jobs may be dropped”**。被丢的刻度**不会**出现在 Runs 列表；只能看到「应有的一次 `schedule` run 从未出现」。  
-  本仓库推断：`collect` 曾用 `*/30` 约 40h 内 API 仅 **10** 次 `schedule`（约 80 个理论刻度），且 `07:43 UTC` 之后至今**零**次任何 workflow 的 `schedule`（含 `collect-trigger`）。
-- **长时间不跑 schedule、手动仍可用**：文档 [Troubleshooting](https://docs.github.com/en/actions/how-tos/troubleshoot-workflows) 称可能与 workflow 关联 **actor** 有关，建议在默认分支**改 cron 值**重新注册（见 `collect-trigger.yml`）。
-- 采集 job 常 **50–56 分钟**（见下），与 30 分钟 cron **不可能严格对齐**；`cancel-in-progress: false` 时只会有一个 pending，不是「没调度」的唯一解释。
-
-**看「丢弃」不是看某张隐藏报表**：在 GitHub **Actions → 对应工作流 → Runs** 用 `event=schedule` 过滤，或 CLI：`gh api 'repos/Kyle-Explorer/alpha-analytics/actions/runs?event=schedule'`。没有某时刻的 run 记录 ≠ 证明官方丢弃了该刻度，但在文档允许丢弃 + 长期缺口时，是合理推断。
-
-**处理**：
-
-1. 确认 [Actions](https://github.com/Kyle-Explorer/alpha-analytics/actions) 中存在工作流 **Alpha collector schedule**（UTC `:17`/`:47`）。
-2. 手动验证链路：`bash scripts/trigger_cloud_collect.sh`（需本机 `gh auth login`）→ 应先后出现 schedule 的 dispatch 与 collector 运行。
-3. 若数小时内仍无任何 `schedule`：用外部 cron（如 [cron-job.org](https://cron-job.org)）每 30 分钟对同一仓库调用 `POST /repos/{owner}/{repo}/dispatches`（`event_type: alpha-collect`），或 `POST .../actions/workflows/collect-trigger.yml/dispatches`，PAT 需 `actions:write`。
-4. 长期仅依赖本机：在 Mac `crontab` 中定时执行 `scripts/trigger_cloud_collect.sh`（电脑需在线）。
-
-详见 [08-deployment.md](08-deployment.md)。
+按 [云端采集和验收](11-cloud-collection.md) 逐层检查 `collect.yml` 调度、并发、采集质量和 `analyze.yml` 进度。旧包装工作流不再定时触发。HTTP 451 会造成数据降级，不能只看工作流是否绿色。
 
 ## 仍无法解决
 

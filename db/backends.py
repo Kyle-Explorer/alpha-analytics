@@ -4,13 +4,31 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 _TLS = threading.local()
+_DEADLINE: ContextVar[float | None] = ContextVar("collector_deadline", default=None)
+
+
+@contextmanager
+def write_deadline(expires_at: float):
+    token = _DEADLINE.set(expires_at)
+    try:
+        yield
+    finally:
+        _DEADLINE.reset(token)
+
+
+def _check_deadline() -> None:
+    deadline = _DEADLINE.get()
+    if deadline is not None and time.time() >= deadline:
+        raise TimeoutError("Collector lease expired")
 
 
 class DictRow:
@@ -95,6 +113,7 @@ class SqliteConnectionWrapper:
         self.is_remote = is_remote
 
     def execute(self, sql: str, params: Sequence[Any] | None = None):
+        _check_deadline()
         if params is None:
             params = ()
         elif self.is_remote and not isinstance(params, tuple):
@@ -105,12 +124,15 @@ class SqliteConnectionWrapper:
         return _CursorAdapter(cur, is_remote=True)
 
     def executemany(self, sql: str, params_seq: Sequence[Sequence[Any]]):
+        _check_deadline()
         return self._inner.executemany(sql, params_seq)
 
     def executescript(self, script: str) -> None:
+        _check_deadline()
         self._inner.executescript(script)
 
     def commit(self) -> None:
+        _check_deadline()
         self._inner.commit()
 
     def rollback(self) -> None:

@@ -2,6 +2,10 @@
 
 Binance Alpha 数据分析工具：通过公开 API 自动采集币价、前十持仓占比、持币地址数，并识别控盘收割期机会。
 
+## 云端运行
+
+使用 Turso + GitHub Actions 时先读 [云端采集和验收](docs/11-cloud-collection.md)。为半小时采集接入独立时钟。带 Turso 环境变量的 `start_all.sh` 只启动看板和备用采集器。
+
 ## 快速开始
 
 ```bash

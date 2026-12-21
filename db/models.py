@@ -681,6 +681,8 @@ def get_db(config: dict[str, Any] | None = None) -> Database:
     cfg = config or load_config()
     db_path = ROOT / cfg["database"]["path"]
     turso_url, turso_token = turso_credentials_from_config(cfg)
+    if (is_serverless_mode(cfg) or turso_url or turso_token) and not (turso_url and turso_token):
+        raise RuntimeError("Both TURSO_DATABASE_URL and TURSO_AUTH_TOKEN are required")
     db = Database(db_path, turso_url=turso_url, turso_auth_token=turso_token)
     db.init_schema()
     return db
