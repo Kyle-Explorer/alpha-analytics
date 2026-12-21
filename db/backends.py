@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import threading
 import time
@@ -29,6 +30,17 @@ def _check_deadline() -> None:
     deadline = _DEADLINE.get()
     if deadline is not None and time.time() >= deadline:
         raise TimeoutError("Collector lease expired")
+
+
+def transient_turso_error(exc: Exception) -> bool:
+    """libSQL reports Hrana transport failures and SQL errors as ValueError."""
+    message = str(exc).lower()
+    return isinstance(exc, ValueError) and "hrana:" in message and any(
+        marker in message for marker in (
+            "tls handshake eof", "connection closed before message completed",
+            "connection reset by peer", "connection timed out",
+        )
+    )
 
 
 class DictRow:
@@ -112,6 +124,7 @@ class SqliteConnectionWrapper:
         self._inner = inner
         self.is_remote = is_remote
         self._reconnect = None
+        self._read_retries = 0
 
     def execute(self, sql: str, params: Sequence[Any] | None = None):
         _check_deadline()
@@ -119,22 +132,35 @@ class SqliteConnectionWrapper:
             params = ()
         elif self.is_remote and not isinstance(params, tuple):
             params = tuple(params)
-        reconnect, self._reconnect = self._reconnect, None
-        try:
-            cur = self._inner.execute(sql, params)
-        except ValueError as exc:
-            # libSQL signals a stale Hrana connection with ValueError. Only
-            # retry a read at the start of a new unit of work, never a write.
-            if (not reconnect or not sql.lstrip().upper().startswith("SELECT ")
-                    or "connection closed before message completed" not in str(exc)):
-                raise
-            with suppress(Exception):
-                self.close()
-            self._inner = reconnect()._inner
-            _check_deadline()
-            cur = self._inner.execute(sql, params)
+        # Any write, explicit transaction or multi-statement SQL disarms
+        # reconnect for the rest of this unit of work.
+        if self._reconnect and (
+            not re.match(r"\s*SELECT\s", sql, re.IGNORECASE)
+            or ";" in sql.rstrip().removesuffix(";")
+        ):
+            self._reconnect = None
+        reopen = False
+        while True:
+            try:
+                if reopen:
+                    self._inner = self._reconnect()._inner
+                cur = self._inner.execute(sql, params)
+                break
+            except ValueError as exc:
+                if not (self._reconnect and self._read_retries and transient_turso_error(exc)):
+                    raise
+                with suppress(Exception):
+                    self.close()
+                self._read_retries -= 1
+                time.sleep(0.2 if self._read_retries else 0.6)
+                _check_deadline()
+                reopen = True
         if not self.is_remote:
             return cur
+        if _tls_state().in_collection_cycle:
+            # The collector shares a connection across nested operations.
+            # Retain its existing first-statement-only retry rule.
+            self._reconnect = None
         return _CursorAdapter(cur, is_remote=True)
 
     def executemany(self, sql: str, params_seq: Sequence[Sequence[Any]]):
@@ -216,7 +242,16 @@ def open_connection(
     turso_auth_token: str | None,
 ) -> SqliteConnectionWrapper:
     if turso_url and turso_auth_token:
-        return _open_turso(turso_url, turso_auth_token)
+        try:
+            return _open_turso(turso_url, turso_auth_token)
+        except ValueError as exc:
+            if not transient_turso_error(exc):
+                raise
+            # No SQL has been submitted yet. Some driver versions connect
+            # here, others delay the handshake until execute().
+            time.sleep(0.2)
+            _check_deadline()
+            return _open_turso(turso_url, turso_auth_token)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     return _open_sqlite(db_path)
 
@@ -289,6 +324,7 @@ def managed_connection(
         conn = state.conn
         if conn.is_remote and turso_url and turso_auth_token:
             conn._reconnect = lambda: _open_turso(turso_url, turso_auth_token)
+            conn._read_retries = 1
         try:
             yield conn
             conn.commit()
@@ -309,13 +345,20 @@ def managed_connection(
         turso_url=turso_url,
         turso_auth_token=turso_auth_token,
     )
+    if conn.is_remote and turso_url and turso_auth_token:
+        conn._reconnect = lambda: _open_turso(turso_url, turso_auth_token)
+        conn._read_retries = 2
     try:
         yield conn
         conn.commit()
-    except Exception:
-        conn.rollback()
+    except BaseException:
+        # Cleanup on a broken transport must not mask the original error.
+        with suppress(Exception):
+            conn.rollback()
+        with suppress(Exception):
+            conn.close()
         raise
-    finally:
+    else:
         conn.close()
 
 

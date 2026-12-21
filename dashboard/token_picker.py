@@ -5,6 +5,8 @@ from typing import Any
 
 import streamlit as st
 
+from db.backends import transient_turso_error
+
 SELECTED_TOKEN_META_KEY = "dashboard_selected_token_id"
 TOKEN_VIEW_COUNTS_META_KEY = "dashboard_token_view_counts"
 FREQUENT_TOKEN_LIMIT = 50
@@ -134,7 +136,12 @@ def _record_view_if_switched(db, token_id: int, scope_key: str) -> None:
     if st.session_state.get(session_key) == token_id:
         return
     st.session_state[session_key] = token_id
-    increment_token_view_count(db, token_id)
+    try:
+        increment_token_view_count(db, token_id)
+    except ValueError as exc:
+        if not transient_turso_error(exc):
+            raise
+        st.caption("本次浏览次数未确认保存。")
 
 
 def render_frequent_token_quick_picks(
@@ -144,7 +151,13 @@ def render_frequent_token_quick_picks(
     scope_key: str,
     limit: int = FREQUENT_TOKEN_LIMIT,
 ) -> None:
-    ranked = top_viewed_tokens(db, tokens, limit=limit)
+    try:
+        ranked = top_viewed_tokens(db, tokens, limit=limit)
+    except ValueError as exc:
+        if not transient_turso_error(exc):
+            raise
+        st.caption("常看列表暂不可用，仍可搜索代币。")
+        return
     pending_key = f"{scope_key}_freq_remove_pending"
     pending_id = st.session_state.get(pending_key)
 
@@ -193,7 +206,6 @@ def render_frequent_token_quick_picks(
                                 type="secondary",
                                 help=f"打开 {symbol}（已查看 {count} 次）",
                             ):
-                                st.session_state["selected_token_id"] = token_id
                                 st.session_state[f"{scope_key}_search"] = ""
                                 save_selected_token_id(db, token_id)
                                 _record_view_if_switched(db, token_id, scope_key)
@@ -247,9 +259,16 @@ def load_selected_token_id(db) -> int | None:
 
 
 def save_selected_token_id(db, token_id: int) -> None:
-    with db.connect() as conn:
-        db.set_meta(conn, SELECTED_TOKEN_META_KEY, str(token_id))
+    if st.session_state.get("selected_token_id") == token_id:
+        return
     st.session_state["selected_token_id"] = token_id
+    try:
+        with db.connect() as conn:
+            db.set_meta(conn, SELECTED_TOKEN_META_KEY, str(token_id))
+    except ValueError as exc:
+        if not transient_turso_error(exc):
+            raise
+        st.caption("已在本次会话切换代币，云端偏好未确认保存。")
 
 
 def token_label(token: Any) -> str:
@@ -334,7 +353,14 @@ def pick_token(
     by_id = {int(t["id"]): t for t in tokens}
     preferred_id = st.session_state.get("selected_token_id")
     if preferred_id is None and remember:
-        preferred_id = load_selected_token_id(db)
+        try:
+            preferred_id = load_selected_token_id(db)
+        except ValueError as exc:
+            if not transient_turso_error(exc):
+                raise
+            st.caption("上次选择暂不可用，请核对当前币种。")
+            remember = False
+            track_views = False
     if preferred_id in by_id:
         pref = dict(by_id[preferred_id])
         if not int(pref.get("is_spot_only") or 0):

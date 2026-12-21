@@ -12,8 +12,8 @@ if str(ROOT) not in sys.path:
 from collector.cloud_cycle import QUALITY
 from collector.tier_manager import is_in_bootstrap
 from dashboard.bootstrap import init_db
-from dashboard.db_cache import db_cache_revision, db_path_str
 from dashboard.nav import apply_pending_navigation
+from dashboard.recovery import DashboardReads
 from dashboard.sidebar_chrome import inject_sidebar_chrome
 from dashboard.sidebar_nav import render_sidebar_nav, render_sidebar_options
 from dashboard.analysis_navigation import parse_analysis_jump_params
@@ -29,6 +29,7 @@ from dashboard.tabs.spot_universe import render_spot_universe_tab
 from dashboard.tabs.strategy_boards import render_strategy_boards_tab
 from dashboard.tabs.tier_management import render_tier_management_tab
 from dashboard.tabs.watchlist import render_watchlist_tab
+from db.backends import transient_turso_error
 
 
 def _apply_analysis_jump_from_query(db) -> None:
@@ -48,7 +49,18 @@ def main() -> None:
         initial_sidebar_state="collapsed",
     )
     inject_sidebar_chrome()
+    try:
+        _render_dashboard()
+    except ValueError as exc:
+        if not transient_turso_error(exc):
+            raise
+        st.error("暂时无法连接 Turso，部分数据未加载。若刚才提交了修改，请在重连后核对保存结果。")
+        st.button("重新连接 Turso", key="retry_turso")
+
+
+def _render_dashboard() -> None:
     db, config, labels = init_db()
+    reads = DashboardReads(db)
     _apply_analysis_jump_from_query(db)
     strategy = config.get("strategy", {})
     top10_min = strategy.get("top10_min_pct", 95.0)
@@ -64,14 +76,18 @@ def main() -> None:
     st.title("虚拟币数据分析")
     st.caption("覆盖 Alpha 链上、Binance 现货、手动代币 — 分级采集与单币分析")
 
-    db_rev = db_cache_revision(db)
-    db_path = db_path_str(db)
-
-    with db.connect() as conn:
-        bootstrap = is_in_bootstrap(conn, db, config)
-        bootstrap_started = db.get_meta(conn, "bootstrap_started_at")
-
-        quality = db.get_json_meta(conn, QUALITY) if db.uses_turso else None
+    try:
+        with db.connect() as conn:
+            bootstrap = is_in_bootstrap(conn, db, config)
+            bootstrap_started = db.get_meta(conn, "bootstrap_started_at")
+            quality = db.get_json_meta(conn, QUALITY) if db.uses_turso else None
+    except ValueError as exc:
+        if not db.uses_turso or not transient_turso_error(exc):
+            raise
+        # Optional collector status must not prevent loading the actual page.
+        st.warning("暂时无法读取采集状态，请核对页面中的数据时间。")
+        bootstrap, quality = None, None
+        reads.offline = True
 
     if quality and quality["degraded"]:
         st.warning(
@@ -98,8 +114,7 @@ def main() -> None:
         render_overview_tab(
             db,
             labels,
-            db_rev=db_rev,
-            db_path=db_path,
+            reads=reads,
             top10_min=top10_min,
             bootstrap=bootstrap,
             show_fdv=show_fdv,
@@ -114,6 +129,7 @@ def main() -> None:
             phase_labels=phase_labels,
             tier_labels=tier_labels,
             strategy=strategy,
+            reads=reads,
         )
     elif page == "最近新上":
         render_recent_listings_tab(db, tier_labels)
