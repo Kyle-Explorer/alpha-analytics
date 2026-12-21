@@ -74,9 +74,7 @@ def lifecycle_reason_label(row: dict) -> str:
     return "原因待判定"
 
 
-def render_lifecycle_reason_card(db, token_id: int) -> None:
-    with db.connect() as conn:
-        reason = db.get_lifecycle_reason(conn, token_id)
+def render_lifecycle_reason_card(reason: dict) -> None:
     if not reason:
         return
     st.info(f"**离开原因：** {lifecycle_reason_label(reason)}")

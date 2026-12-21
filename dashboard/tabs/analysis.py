@@ -22,6 +22,7 @@ from dashboard.charts import (
     list_available_spot_panels,
 )
 from dashboard.formatting import format_funding_pct, format_usd, resolve_funding_values, show_table
+from dashboard.recovery import DashboardReads
 from dashboard.tier_editor import render_single_token_tier_editor
 from dashboard.tabs.notes_reminders import render_notes_and_reminders
 from dashboard.token_labels import render_lifecycle_reason_card, token_source_label
@@ -39,9 +40,13 @@ def render_analysis_tab(
     phase_labels: dict,
     tier_labels: dict,
     strategy: dict | None = None,
+    reads: DashboardReads,
 ):
-    with db.connect() as conn:
-        tokens = db.get_tokens(conn, include_offline=True)
+    def load_tokens():
+        with db.connect() as conn:
+            return db.get_tokens(conn, include_offline=True)
+
+    tokens = reads.load("币种列表", load_tokens)
     if not tokens:
         st.warning("数据库中暂无代币，请先运行采集器。")
         st.stop()
@@ -51,25 +56,34 @@ def render_analysis_tab(
         tokens,
         scope_key="analysis",
         label="选择代币",
-        track_views=True,
+        track_views=not reads.offline,
+        remember=not reads.offline,
     )
     if token is None:
         st.stop()
 
     chart_strategy = strategy if strategy is not None else config.get("strategy", {})
 
-    with db.connect() as conn:
-        history = db.get_snapshot_history(
-            conn, token["id"], since_days=max_history_days()
-        )
-        futures_history = db.get_futures_metric_history(
-            conn, token["id"], since_days=max_history_days()
-        )
-        latest_snap_row = db.get_latest_snapshot_for_token(conn, token["id"])
-        events = db.get_events_for_token(conn, token["id"])
-        score = latest_score_row(conn, token["id"])
-        token_row = db.get_token_by_id(conn, token["id"])
-        lifecycle_reason = db.get_lifecycle_reason(conn, int(token["id"]))
+    def load_details():
+        with db.connect() as conn:
+            history = db.get_snapshot_history(
+                conn, token["id"], since_days=max_history_days()
+            )
+            futures_history = db.get_futures_metric_history(
+                conn, token["id"], since_days=max_history_days()
+            )
+            latest_snap_row = db.get_latest_snapshot_for_token(conn, token["id"])
+            events = db.get_events_for_token(conn, token["id"])
+            score = latest_score_row(conn, token["id"])
+            token_row = db.get_token_by_id(conn, token["id"])
+            lifecycle_reason = db.get_lifecycle_reason(conn, int(token["id"]))
+        return history, futures_history, latest_snap_row, events, score, token_row, lifecycle_reason
+
+    history, futures_history, latest_snap_row, events, score, token_row, lifecycle_reason = reads.load(
+        "单币详情", load_details, token_id=int(token["id"])
+    )
+    if reads.offline and latest_snap_row:
+        st.caption(f"快照时间 {latest_snap_row['captured_at']}")
 
     token_row_dict = dict(token_row) if token_row else dict(token)
     is_offline_alpha = (
@@ -138,9 +152,8 @@ def render_analysis_tab(
             "0–1 级仍按原频率继续采集；已有历史快照的代币会继续探测，"
             "交易恢复后自动接着入库。图表展示历史快照。"
         )
-        render_lifecycle_reason_card(db, int(token["id"]))
-    elif lifecycle_reason:
-        render_lifecycle_reason_card(db, int(token["id"]))
+    if lifecycle_reason:
+        render_lifecycle_reason_card(lifecycle_reason)
 
     chart_summary: dict[str, str] = {}
     if score:
@@ -224,13 +237,14 @@ def render_analysis_tab(
             ls_ratio = latest_snap.get("futures_ls_position_ratio") if latest_snap else None
             fc5.metric("持仓量多空比", f"{float(ls_ratio):.3f}" if ls_ratio is not None else "—")
 
-        render_single_token_tier_editor(
-            db,
-            token_row,
-            config=config,
-            tier_labels=tier_labels,
-            tier0_default_minutes=tier0_default_interval_minutes(config),
-        )
+        if not reads.offline:
+            render_single_token_tier_editor(
+                db,
+                token_row,
+                config=config,
+                tier_labels=tier_labels,
+                tier0_default_minutes=tier0_default_interval_minutes(config),
+            )
 
         token_id = int(token["id"])
         if st.session_state.get("analysis_current_token_id") != token_id:
@@ -331,7 +345,8 @@ def render_analysis_tab(
         )
         st.caption("导出图片时会包含上方阶段/评分/费率摘要。如需整页截图，可直接截取本卡片区域。")
 
-    render_notes_and_reminders(db, config, token)
+    if not reads.offline:
+        render_notes_and_reminders(db, config, token)
 
     if events:
         st.subheader("事件时间轴")
