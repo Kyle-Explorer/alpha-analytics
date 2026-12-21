@@ -65,6 +65,7 @@ def backfill_listing_dates_from_snapshots(conn: sqlite3.Connection):
             FROM tokens t
             JOIN snapshots s ON s.token_id = t.id
             WHERE s.{snap_col} = 1
+              AND ('{snap_col}' != 'has_futures' OR COALESCE(s.snapshot_source, 'live') != 'live_no_futures_catalog')
               AND (t.{field} IS NULL OR t.{field} = '')
             GROUP BY t.id
             """

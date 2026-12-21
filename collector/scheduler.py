@@ -16,7 +16,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from collector.alerts import record_collector_failure, record_collector_success
-from collector.cloud_cycle import LAST_CAPTURE, QUALITY, collection_slot, report
+from collector.cloud_cycle import (
+    LAST_CAPTURE, LAST_REPAIR, QUALITY, REPAIR, REPAIR_QUALITY, collection_slot, report,
+)
+from collector.heartbeat import ping
 from collector.fetch_snapshots import fetch_snapshots
 from collector.log import get_logger
 from collector.tier_manager import scheduler_interval_minutes as resolve_scheduler_interval_minutes
@@ -44,22 +47,34 @@ def run_collection_cycle(config_path: Path | None = None) -> int:
     with collection_slot(db, backup=backup) as admitted:
         if not admitted:
             return 0
-        return _run_cycle(config_path, cloud=True)
+        return _run_cycle(config_path, cloud=True, repair=admitted == REPAIR)
 
 
-def _run_cycle(config_path: Path | None, *, cloud: bool) -> int:
+def _run_cycle(config_path: Path | None, *, cloud: bool, repair: bool = False) -> int:
     t0 = time.monotonic()
     logger.info("Cycle start %s", now_iso())
     stats = {}
     try:
-        count = fetch_snapshots(config_path, skip_events=cloud, stats_out=stats)
+        count = fetch_snapshots(config_path, skip_events=cloud, stats_out=stats, repair=repair)
         elapsed = time.monotonic() - t0
         if cloud:
-            report(f"Captured {count}/{stats['due']} in {elapsed:.1f}s at {stats['captured_at']}. "
+            coverage = stats["coverage"]
+            report(f"{'Mac repair' if repair else 'Collection'}: captured {count}/{stats['due']} in {elapsed:.1f}s at {stats['captured_at']}. "
                    f"Errors {stats['errors']}, spot deferred {stats['deferred_spot']}, "
                    f"budget deferred {stats['deferred_budget']}, "
                    f"futures catalog available {stats['futures_ok']}.",
                    warning=stats["degraded"])
+            report(f"Futures coverage {coverage}, Coinalyze errors {stats['fallback_errors']}, "
+                   f"skipped quota units {stats['fallback_limited']}.")
+            if repair:
+                db = get_db(load_config(config_path))
+                with db.connect() as conn:
+                    db.set_json_meta(conn, REPAIR_QUALITY, stats)
+                    if count and not stats["abort"]:
+                        db.set_meta(conn, LAST_REPAIR, stats["captured_at"])
+                if stats["abort"]:
+                    raise CollectionAborted(stats["abort"])
+                return count
         if stats["abort"] and (cloud or not count):
             # fetch_snapshots recorded this specific abort. Do not overwrite it.
             logger.warning("Aborted: %s, captured=%s", stats["abort"], count)
@@ -77,12 +92,19 @@ def _run_cycle(config_path: Path | None, *, cloud: bool) -> int:
                 db.set_json_meta(conn, QUALITY, stats)
                 db.set_meta(conn, LAST_CAPTURE, stats["captured_at"])
         record_collector_success(config_path)
+        if cloud:
+            ping("CAPTURE")
+            if (coverage.get("complete_core", 0) and not stats["errors"]
+                    and not stats["deferred_budget"]
+                    and coverage["complete_core"] >= 0.8 * coverage["contracts"]):
+                ping("FUTURES")
         logger.info("Cycle done captured=%s elapsed=%.1fs", count, elapsed)
         return count
     except CollectionAborted:
         raise
     except Exception as exc:
-        record_collector_failure(exc, config_path)
+        if not repair:
+            record_collector_failure(exc, config_path)
         logger.error("Cycle failed after %.1fs: %s", time.monotonic() - t0, exc)
         traceback.print_exc()
         raise

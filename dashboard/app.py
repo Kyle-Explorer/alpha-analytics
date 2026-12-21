@@ -80,6 +80,14 @@ def main() -> None:
             + ("合约目录不可用，合约状态可能沿用历史值。" if not quality["futures_ok"] else "")
             + "请核对各币的快照时间与评分时间。"
         )
+    if quality and quality.get("coverage"):
+        cov = quality["coverage"]
+        st.caption(
+            f"本轮合约 {cov.get('contracts', 0)} 个，状态未知 {cov.get('unknown', 0)} 个。"
+            f"实时费率 {cov.get('funding_rate', 0)}，美元持仓量 {cov.get('futures_open_interest', 0)}，"
+            f"账户多空比 {cov.get('futures_ls_account_ratio', 0)}，"
+            f"大户持仓比 {cov.get('futures_ls_position_ratio', 0)}，Coinalyze 补充 {cov.get('fallback', 0)} 个。"
+        )
     if bootstrap:
         st.info(
             f"当前处于 **全量采集期**（自 {bootstrap_started or '刚启动'} 起 7 天内），"

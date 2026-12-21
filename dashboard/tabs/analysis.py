@@ -84,6 +84,12 @@ def render_analysis_tab(
     latest_snap = latest_snap_row or (dict(history[-1]) if history else None)
     funding = resolve_funding_values(futures_history or history, latest_snap)
     has_futures = bool(latest_snap and latest_snap.get("has_futures") == 1)
+    if latest_snap and latest_snap.get("futures_provenance"):
+        st.caption("本轮部分合约指标由 Coinalyze 补充，账户多空比不代表大户持仓比。")
+    if latest_snap and (latest_snap.get("has_futures") is None or
+                        (has_futures and funding["funding_rate"] is None)):
+        st.warning("合约状态或实时费率缺失，暂停展示本轮收割评分与做空风险。")
+        score = None
     onchain_available = has_onchain_snapshot(history)
     # Prefer Alpha metric layout for graduated/manual even when a few fields are sparse.
     use_alpha_metrics = (

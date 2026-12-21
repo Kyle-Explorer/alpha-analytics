@@ -52,6 +52,18 @@ def normalize_token(raw: dict, config: dict) -> dict | None:
     }
 
 
+def _unchanged(prior, token):
+    # Match upsert_token's COALESCE semantics. Leave manual and graduated
+    # tokens on the original path, which protects their lifecycle flags.
+    if not prior or prior["is_manual"] or prior["graduated_spot"]:
+        return False
+    return all(prior[k] == token[k] for k in (
+        "symbol", "chain_id", "contract_address", "chain_name", "offline", "source_type", "is_stock"
+    )) and all(token[k] is None or prior[k] == token[k] for k in (
+        "name", "listing_time", "alpha_listed_at"
+    ))
+
+
 def sync_token_list(config_path: Path | None = None) -> int:
     config = load_config(config_path)
     db = get_db(config)
@@ -62,11 +74,23 @@ def sync_token_list(config_path: Path | None = None) -> int:
         count = 0
         with db.connect() as conn:
             db.ensure_bootstrap_started(conn)
+            # A single read replaces several remote round trips per unchanged coin.
+            known = {}
+            if is_serverless_mode(config):
+                known = {row["alpha_id"]: row for row in conn.execute("""
+                    SELECT alpha_id, symbol, name, chain_id, contract_address, chain_name,
+                           offline, source_type, is_stock, listing_time, alpha_listed_at,
+                           is_manual, graduated_spot, tier FROM tokens
+                """).fetchall()}
             for raw in raw_tokens:
                 if not raw.get("alphaId") or not raw.get("contractAddress"):
                     continue
+                cached = known.pop(raw["alphaId"], None)
                 if parse_bool_int(raw.get("stockState", False)):
                     skipped_stock += 1
+                    if is_serverless_mode(config) and (not cached or (
+                            cached["is_stock"] and cached["offline"] and cached["tier"] == 10)):
+                        continue
                     conn.execute(
                         """
                         UPDATE tokens SET is_stock = 1, offline = 1, tier = 10, updated_at = ?
@@ -77,6 +101,9 @@ def sync_token_list(config_path: Path | None = None) -> int:
                     continue
                 token = normalize_token(raw, config)
                 if not token:
+                    continue
+                if _unchanged(cached, token):
+                    count += 1
                     continue
                 prior = conn.execute(
                     "SELECT id, offline, symbol, is_manual FROM tokens WHERE alpha_id = ?",

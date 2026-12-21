@@ -36,6 +36,7 @@ SNAPSHOT_MIGRATIONS: dict[str, str] = {
     "futures_ls_account_ratio": "REAL",
     "futures_ls_position_ratio": "REAL",
     "snapshot_source": "TEXT",
+    "futures_provenance": "TEXT",
     "kol_pct": "REAL",
     "pro_pct": "REAL",
     "kol_holders": "INTEGER",

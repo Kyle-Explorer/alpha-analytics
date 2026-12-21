@@ -134,6 +134,9 @@ def detect_spot_listed(ctx: DetectionContext) -> list[str]:
 
 
 def detect_futures_listed(ctx: DetectionContext) -> list[str]:
+    if any(dict(row).get("snapshot_source") == "live_no_futures_catalog"
+           for row in (ctx.latest, ctx.previous)):
+        return []
     if not (
         ctx.previous["has_futures"] == 0
         and ctx.latest["has_futures"] == 1

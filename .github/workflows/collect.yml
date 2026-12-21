@@ -33,6 +33,9 @@ jobs:
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          COINALYZE_API_KEY: ${{ secrets.COINALYZE_API_KEY }}
+          ALPHA_HC_CAPTURE_URL: ${{ secrets.ALPHA_HC_CAPTURE_URL }}
+          ALPHA_HC_FUTURES_URL: ${{ secrets.ALPHA_HC_FUTURES_URL }}
           ALPHA_PROXY_ENABLED: "false"
           ALPHA_SERVERLESS: "true"
           ALPHA_CYCLE_TIMEOUT_MINUTES: "25"

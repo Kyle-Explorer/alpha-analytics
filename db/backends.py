@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -111,6 +111,7 @@ class SqliteConnectionWrapper:
     def __init__(self, inner: Any, *, is_remote: bool):
         self._inner = inner
         self.is_remote = is_remote
+        self._reconnect = None
 
     def execute(self, sql: str, params: Sequence[Any] | None = None):
         _check_deadline()
@@ -118,17 +119,32 @@ class SqliteConnectionWrapper:
             params = ()
         elif self.is_remote and not isinstance(params, tuple):
             params = tuple(params)
-        cur = self._inner.execute(sql, params)
+        reconnect, self._reconnect = self._reconnect, None
+        try:
+            cur = self._inner.execute(sql, params)
+        except ValueError as exc:
+            # libSQL signals a stale Hrana connection with ValueError. Only
+            # retry a read at the start of a new unit of work, never a write.
+            if (not reconnect or not sql.lstrip().upper().startswith("SELECT ")
+                    or "connection closed before message completed" not in str(exc)):
+                raise
+            with suppress(Exception):
+                self.close()
+            self._inner = reconnect()._inner
+            _check_deadline()
+            cur = self._inner.execute(sql, params)
         if not self.is_remote:
             return cur
         return _CursorAdapter(cur, is_remote=True)
 
     def executemany(self, sql: str, params_seq: Sequence[Sequence[Any]]):
         _check_deadline()
+        self._reconnect = None
         return self._inner.executemany(sql, params_seq)
 
     def executescript(self, script: str) -> None:
         _check_deadline()
+        self._reconnect = None
         self._inner.executescript(script)
 
     def commit(self) -> None:
@@ -271,11 +287,20 @@ def managed_connection(
                 turso_auth_token=turso_auth_token,
             )
         conn = state.conn
+        if conn.is_remote and turso_url and turso_auth_token:
+            conn._reconnect = lambda: _open_turso(turso_url, turso_auth_token)
         try:
             yield conn
             conn.commit()
         except Exception:
-            conn.rollback()
+            if conn.is_remote:
+                state.conn = None
+                with suppress(Exception):
+                    conn.rollback()
+                with suppress(Exception):
+                    conn.close()
+            else:
+                conn.rollback()
             raise
         return
 

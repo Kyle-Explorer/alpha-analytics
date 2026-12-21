@@ -38,5 +38,6 @@ jobs:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           ALPHA_SERVERLESS: "true"
+          ALPHA_HC_ANALYSIS_URL: ${{ secrets.ALPHA_HC_ANALYSIS_URL }}
           ALPHA_PROXY_ENABLED: "false"
         run: python -u -m collector.cloud_analysis

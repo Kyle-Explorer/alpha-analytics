@@ -10,3 +10,5 @@ config.local.yaml
 .env
 logs/
 .cmd_output.txt
+
+.coinalyze.key
