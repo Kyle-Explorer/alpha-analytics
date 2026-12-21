@@ -111,6 +111,7 @@ def get_spot_universe_overview_list(
                 GROUP BY token_id
             ) hx ON hx.token_id = hs1.token_id AND hx.max_scored_at = hs1.scored_at
         ) hs ON hs.token_id = c.token_id
+            AND (s.has_futures = 0 OR (s.has_futures = 1 AND s.funding_rate IS NOT NULL))
         LEFT JOIN watchlist w ON w.token_id = c.token_id
         WHERE COALESCE(c.status, '') != 'skipped'
           AND (t.id IS NULL OR COALESCE(t.tier, 0) < 10)
@@ -184,6 +185,7 @@ def get_overview_list(
                 FROM harvest_scores GROUP BY token_id
             ) hx ON hx.token_id = hs1.token_id AND hx.max_scored_at = hs1.scored_at
         ) hs ON hs.token_id = s.token_id
+            AND (s.has_futures = 0 OR (s.has_futures = 1 AND s.funding_rate IS NOT NULL))
         LEFT JOIN watchlist w ON w.token_id = s.token_id
         WHERE t.is_stock = 0 AND (t.offline = 0 OR t.is_manual = 1)
         ORDER BY s.top10_pct IS NULL, s.top10_pct DESC, t.symbol

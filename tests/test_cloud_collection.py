@@ -112,10 +112,10 @@ def test_degraded_cycle_then_incremental_analysis(cloud, monkeypatch):
         assert latest["snapshot_source"] == "live_no_futures_catalog"
         assert db.enrich_table_rows(conn, [latest])[0]["futures_open_interest"] is None
         assert not conn.execute("SELECT * FROM harvest_scores").fetchall()
-    assert cloud_analysis.analyze_changed(db, load_config(path)) == 1
+    assert cloud_analysis.analyze_changed(db, load_config(path)) == 0
     assert cloud_analysis.analyze_changed(db, load_config(path)) == 0
     with db.connect() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM harvest_scores").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM harvest_scores").fetchone()[0] == 0
         assert db.get_meta(conn, cloud_analysis.ANALYZED) == latest["captured_at"]
 
 
@@ -210,6 +210,7 @@ def test_cron_install_and_remove_preserve_unrelated_entries(tmp_path):
 def test_analysis_retry_and_fp_cadence(cloud, monkeypatch):
     db, path = cloud
     _stub_network(monkeypatch)
+    monkeypatch.setattr(BinanceClient, "load_futures_symbols", lambda *_: {"BTCUSDT"})
     with db.connect() as conn:
         _token(db, conn, "NEW")
         old_id = _token(db, conn, "OLD", tier=10)
@@ -249,3 +250,137 @@ def test_budget_leaves_unattempted_tokens_due(cloud, monkeypatch):
     with db.connect() as conn:
         assert db.get_json_meta(conn, cloud_cycle.QUALITY)["deferred_budget"] == 1
         assert conn.execute("SELECT COUNT(*) FROM tokens WHERE last_collected_at IS NULL").fetchone()[0] == 1
+
+
+def test_partial_fallback_and_heartbeat(cloud, monkeypatch):
+    from collector.coinalyze import FuturesFallback
+    import time
+    db, path = cloud
+    _stub_network(monkeypatch)
+    now = int(time.time())
+    sent = []
+    monkeypatch.setattr(scheduler, "ping", sent.append)
+
+    def fake_load(self):
+        self.markets = {"AAA": "AAAUSDT_PERP.A"}
+        self.cache["AAAUSDT_PERP.A"] = {
+            k: (v, now, now) for k, v in [
+                ("funding_rate", -0.0003), ("futures_open_interest", 10), ("futures_ls_account_ratio", 2)
+            ]
+        }
+
+    monkeypatch.setattr(FuturesFallback, "_load", fake_load)
+    with db.connect() as conn:
+        tid = _token(db, conn, "AAA")
+        unknown = _token(db, conn, "BBB")
+    assert scheduler.run_collection_cycle(path) == 2
+    assert sent == ["CAPTURE", "FUTURES"]
+    with db.connect() as conn:
+        latest = db.get_latest_snapshot_for_token(conn, tid)
+        assert latest["funding_rate"] == -0.0003 and latest["last_funding_rate"] is None
+        assert latest["futures_ls_position_ratio"] is None
+        assert "coinalyze" in latest["futures_provenance"]
+        assert db.get_latest_snapshot_for_token(conn, unknown)["has_futures"] is None
+        coverage = db.get_json_meta(conn, cloud_cycle.QUALITY)["coverage"]
+        assert coverage["unknown"] == coverage["fallback"] == coverage["complete_core"] == 1
+        assert db.get_token_by_id(conn, tid)["futures_listed_at"] is None
+    assert cloud_analysis.analyze_changed(db, load_config(path)) == 1
+
+
+def test_repair_once_preserves_cloud_and_history(cloud, monkeypatch):
+    db, path = cloud
+    _stub_network(monkeypatch)
+    original = (now_datetime() - timedelta(minutes=5)).replace(microsecond=0).isoformat()
+    with db.connect() as conn:
+        tid = _token(db, conn, "AAA")
+        db.insert_snapshot(conn, dict(token_id=tid, captured_at=original, has_futures=None, price=10))
+        db.mark_token_collected(conn, tid, original)
+        db.set_meta(conn, cloud_cycle.LAST_CAPTURE, original)
+        db.set_meta(conn, cloud_analysis.ANALYZED, original)
+        db.set_json_meta(conn, cloud_cycle.QUALITY, {"coverage": {"unknown": 1}})
+
+    monkeypatch.setenv("ALPHA_MAC_BACKUP", "1")
+    monkeypatch.setattr(BinanceClient, "load_futures_symbols", lambda *_: {"AAAUSDT"})
+    monkeypatch.setattr(BinanceClient, "get_futures_funding", lambda *a, **kw: {"funding_rate": 0.02})
+    assert scheduler.run_collection_cycle(path) == 1
+    assert scheduler.run_collection_cycle(path) == 0
+    with db.connect() as conn:
+        assert db.get_meta(conn, cloud_cycle.LAST_CAPTURE) == original
+        assert db.get_meta(conn, cloud_cycle.LAST_REPAIR) > original
+        assert db.get_latest_snapshot_for_token(conn, tid)["funding_rate"] == 0.02
+        assert conn.execute("SELECT COUNT(*) FROM snapshots WHERE funding_rate IS NULL").fetchone()[0] == 1
+    assert cloud_analysis.analyze_changed(db, load_config(path)) == 1
+
+
+@pytest.mark.parametrize("sql,retry", [("SELECT 1", True), ("UPDATE tokens SET tier = 1", False)])
+def test_stale_hrana_first_read_only(cloud, monkeypatch, sql, retry):
+    db, _ = cloud
+    opened = []
+    real = backends._open_turso
+
+    class Broken:
+        def execute(self, *args):
+            raise ValueError("Hrana: http error: connection closed before message completed")
+
+        def close(self):
+            pass
+
+        def rollback(self):
+            pass
+
+    def open_conn(*args):
+        opened.append(1)
+        return real(*args) if len(opened) > 1 else backends.SqliteConnectionWrapper(Broken(), is_remote=True)
+
+    monkeypatch.setattr(backends, "_open_turso", open_conn)
+    with db.collection_cycle():
+        if retry:
+            with db.connect() as conn:
+                assert conn.execute(sql).fetchone()[0] == 1
+        else:
+            with pytest.raises(ValueError), db.connect() as conn:
+                conn.execute(sql)
+            assert len(opened) == 1
+            with db.connect() as conn:
+                assert conn.execute("SELECT 1").fetchone()[0] == 1
+        assert len(opened) == 2
+
+
+def test_cloud_token_sync_skips_unchanged_and_retains_changes(cloud, monkeypatch):
+    from collector.fetch_token_list import sync_token_list
+    db, path = cloud
+    raw = {"alphaId": "ID", "contractAddress": "0xabc", "symbol": "ABC", "chainId": "56"}
+    monkeypatch.setattr(BinanceClient, "fetch_token_list", lambda *_: [raw])
+    assert sync_token_list(path) == 1
+    original = type(db).upsert_token
+    writes = []
+
+    def record(self, conn, row):
+        writes.append(row["symbol"])
+        return original(self, conn, row)
+
+    monkeypatch.setattr(type(db), "upsert_token", record)
+    assert sync_token_list(path) == 1
+    assert writes == []
+    raw["symbol"] = "CHANGED"
+    assert sync_token_list(path) == 1
+    assert writes == ["CHANGED"]
+
+
+def test_451_watchlist_first_and_unknown_excluded_from_fp(cloud, monkeypatch):
+    from scorer.fp.scoring import get_no_futures_candidates
+    db, path = cloud
+    _stub_network(monkeypatch)
+    calls = []
+    with db.connect() as conn:
+        _token(db, conn, "AAA")
+        tid = _token(db, conn, "ZZZ")
+        conn.execute("INSERT INTO watchlist(token_id) VALUES (?)", (tid,))
+    monkeypatch.setattr(BinanceClient, "fetch_dynamic_info",
+                        lambda self, chain, addr: calls.append(addr) or {"price": "1"})
+    sent = []
+    monkeypatch.setattr(scheduler, "ping", sent.append)
+    assert scheduler.run_collection_cycle(path) == 2
+    assert calls == ["zzz", "aaa"] and sent == ["CAPTURE"]
+    with db.connect() as conn:
+        assert not get_no_futures_candidates(conn)

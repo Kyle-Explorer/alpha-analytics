@@ -28,6 +28,8 @@ def update_token_listing_dates(
         spot_iso = client.get_spot_onboard_iso(symbol) or captured_at
         db.set_listing_date_if_empty(conn, token_id, "spot_listed_at", spot_iso)
 
+    if snapshot.get("snapshot_source") == "live_no_futures_catalog":
+        return
     if snapshot.get("has_futures") == 1 and (existing is None or not existing["futures_listed_at"]):
         fut_iso = client.get_futures_onboard_iso(symbol) or captured_at
         db.set_listing_date_if_empty(conn, token_id, "futures_listed_at", fut_iso)

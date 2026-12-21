@@ -86,8 +86,8 @@ def insert_snapshot(conn: sqlite3.Connection, snapshot: dict[str, Any]) -> None:
             online_tge, online_airdrop, has_futures, funding_rate,
             last_funding_rate, funding_interval_hours, next_funding_time,
             futures_open_interest, futures_ls_account_ratio, futures_ls_position_ratio,
-            snapshot_source
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            snapshot_source, futures_provenance
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             snapshot["token_id"],
@@ -120,6 +120,7 @@ def insert_snapshot(conn: sqlite3.Connection, snapshot: dict[str, Any]) -> None:
             snapshot.get("futures_ls_account_ratio"),
             snapshot.get("futures_ls_position_ratio"),
             source,
+            snapshot.get("futures_provenance"),
         ),
     )
 

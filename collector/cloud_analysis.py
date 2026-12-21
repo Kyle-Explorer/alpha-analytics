@@ -5,11 +5,12 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import timedelta
 
-from collector.cloud_cycle import LAST_CAPTURE, report
+from collector.cloud_cycle import LAST_CAPTURE, LAST_REPAIR, report
+from collector.heartbeat import ping
 from db.models import get_db, load_config
 from db.timezone import now_datetime, now_iso, parse_ts
 from events.detect_changes import detect_from_history
-from scorer.harvest_score import compute_harvest_score
+from scorer.harvest_score import can_score_harvest, compute_harvest_score
 from scorer.futures_probability import score_futures_probability
 
 ANALYZED = "cloud_analyzed_capture_at"
@@ -18,7 +19,7 @@ LAST_FP = "cloud_fp_success_at"
 
 def analyze_changed(db, config) -> int:
     with db.connect() as conn:
-        through = db.get_meta(conn, LAST_CAPTURE)
+        through = max(db.get_meta(conn, LAST_CAPTURE) or "", db.get_meta(conn, LAST_REPAIR) or "")
         after = db.get_meta(conn, ANALYZED) or ""
         if not through or through <= after:
             return 0
@@ -61,6 +62,8 @@ def analyze_changed(db, config) -> int:
                     detect_from_history(db, conn, token, strategy, latest, previous, week)
                 if token["offline"] and not token["is_manual"]:
                     continue
+                if not can_score_harvest(latest):
+                    continue
                 score = compute_harvest_score(latest, week, strategy)
                 db.upsert_harvest_score(conn, dict(score, token_id=tid, scored_at=scored_at))
                 count += 1
@@ -72,8 +75,8 @@ def main():
     config = load_config()
     db = get_db(config)
     with db.collection_cycle():
-        count = analyze_changed(db, config)
-        report(f"Updated {count} harvest scores.")
+        scored = analyze_changed(db, config)
+        report(f"Updated {scored} harvest scores.")
         with db.connect() as conn:
             last_fp = parse_ts(db.get_meta(conn, LAST_FP))
         # FP ranks the whole universe, so never compute it on a partial cohort.
@@ -82,6 +85,8 @@ def main():
             with db.connect() as conn:
                 db.set_meta(conn, LAST_FP, now_iso())
             report(f"Updated {count} futures probability scores.")
+    if scored:
+        ping("ANALYSIS")
 
 
 if __name__ == "__main__":

@@ -108,14 +108,14 @@ def _funding_signal(
     if funding_rate is None:
         return False
 
-    interval = latest.get("funding_interval_hours") or 8
+    interval = latest.get("funding_interval_hours")
     extreme_rate = strategy.get("funding_extreme_negative_rate", -0.0088)
     one_hour_rate = strategy.get("funding_one_hour_alert_rate", -0.005)
     harvest_interval = strategy.get("funding_harvest_interval_hours", 4)
     price_surge = strategy.get("price_weekly_surge_pct", 100.0)
     price_change = _week_price_change(week_snaps)
 
-    if funding_rate <= extreme_rate and interval <= harvest_interval:
+    if interval and funding_rate <= extreme_rate and interval <= harvest_interval:
         return True
     if funding_rate <= one_hour_rate and interval == 1:
         return True
@@ -148,10 +148,10 @@ def _position_reinforced_signal(
     if ls_pos is not None and float(ls_pos) >= pos_high:
         return True
 
-    interval = latest.get("funding_interval_hours") or 8
+    interval = latest.get("funding_interval_hours")
     harvest_interval = strategy.get("funding_harvest_interval_hours", 4)
     alert_rate = strategy.get("funding_negative_alert_rate", -0.005)
-    if interval <= harvest_interval and funding_rate <= alert_rate:
+    if interval and interval <= harvest_interval and funding_rate <= alert_rate:
         return True
     return False
 
@@ -205,14 +205,14 @@ def _funding_score_bonus(latest, strategy: dict[str, Any]) -> tuple[float, dict[
     hs = _harvest_score_cfg(strategy)
     bonus = 0.0
     funding_rate = latest.get("funding_rate")
-    interval = latest.get("funding_interval_hours") or 8
+    interval = latest.get("funding_interval_hours")
     if funding_rate is not None and funding_rate < 0:
         cap = _cfg_float(hs, "negative_funding_rate_cap", 20.0)
         mult = _cfg_float(hs, "negative_funding_rate_multiplier", 1000.0)
         bonus += min(abs(funding_rate) * mult, cap)
         details["negative_funding"] = round(funding_rate, 6)
 
-    interval_bonus = _funding_interval_bonus_map(hs).get(int(interval), 0)
+    interval_bonus = _funding_interval_bonus_map(hs).get(int(interval), 0) if interval else 0
     if interval_bonus:
         bonus += interval_bonus
         details["funding_interval_hours"] = interval
@@ -364,6 +364,12 @@ def compute_harvest_score(latest, week_snaps: list, strategy: dict[str, Any]) ->
     }
 
 
+def can_score_harvest(latest) -> bool:
+    return latest["has_futures"] == 0 or (
+        latest["has_futures"] == 1 and latest["funding_rate"] is not None
+    )
+
+
 def score_all_tokens(config_path: Path | None = None) -> int:
     config = load_config(config_path)
     db = get_db(config)
@@ -375,6 +381,8 @@ def score_all_tokens(config_path: Path | None = None) -> int:
         latest_rows = db.get_latest_snapshots(conn)
         for row in latest_rows:
             latest = _as_dict(row)
+            if not can_score_harvest(latest):
+                continue
             week_snaps = [_as_dict(s) for s in get_week_snapshots(conn, latest["token_id"])]
             result = compute_harvest_score(latest, week_snaps, strategy)
             db.upsert_harvest_score(
@@ -406,6 +414,7 @@ def get_harvest_board(conn, board: str, top10_min: float = 95.0) -> list:
             FROM snapshots GROUP BY token_id
         ) latest ON latest.token_id = s.token_id
                 AND latest.max_captured_at = s.captured_at
+                AND (s.has_futures = 0 OR (s.has_futures = 1 AND s.funding_rate IS NOT NULL))
     """
 
     if board == "harvest":

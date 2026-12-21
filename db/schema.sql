@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
     futures_ls_account_ratio REAL,
     futures_ls_position_ratio REAL,
     snapshot_source TEXT,
+    futures_provenance TEXT,
     UNIQUE(token_id, captured_at)
 );
 

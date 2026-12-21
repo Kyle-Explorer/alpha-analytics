@@ -22,18 +22,8 @@ def resolve_funding_values(history: list, latest_snap: dict[str, Any] | None) ->
     }
     if not latest_snap or latest_snap.get("has_futures") != 1:
         return result
-    snaps = [dict(s) for s in history] if history else ([latest_snap] if latest_snap else [])
-    for snap in reversed(snaps):
-        for key in result:
-            if result[key] is None and snap.get(key) is not None:
-                result[key] = snap[key]
-    if result["funding_rate"] is None and result["last_funding_rate"] is not None:
-        result["funding_rate"] = result["last_funding_rate"]
-    if result["last_funding_rate"] is None and result["funding_rate"] is not None:
-        result["last_funding_rate"] = result["funding_rate"]
-    if result["funding_interval_hours"] is None:
-        result["funding_interval_hours"] = 8
-    return result
+    # Keep the current estimate, settled rate and interval independent.
+    return {key: latest_snap.get(key) for key in result}
 
 
 def show_table(df: pd.DataFrame, labels: dict, enum_fields: list[str] | None = None) -> None:

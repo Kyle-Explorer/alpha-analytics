@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ if str(ROOT) not in sys.path:
 
 from collector.alerts import record_collector_abort
 from collector.client import BinanceClient, is_binance_geo_block
+from collector.coinalyze import POSITION, FuturesFallback, observe
 from collector.fetch_token_list import sync_token_list
 from collector.listing_dates import update_token_listing_dates
 from collector.log import get_logger
@@ -154,7 +156,7 @@ def build_snapshot(
     token_row,
     list_data: dict,
     dynamic_data: dict,
-    has_futures: bool,
+    has_futures: bool | None,
     captured_at: str,
     funding_data: dict[str, Any] | None = None,
     previous_funding: dict[str, Any] | None = None,
@@ -197,7 +199,7 @@ def build_snapshot(
         "listing_cex": listing_cex or 0,
         "online_tge": parse_int(list_data.get("onlineTge")) or 0,
         "online_airdrop": parse_int(list_data.get("onlineAirdrop")) or 0,
-        "has_futures": 1 if has_futures else 0,
+        "has_futures": int(has_futures) if has_futures is not None else None,
         "funding_rate": parse_float(funding.get("funding_rate")),
         "last_funding_rate": parse_float(funding.get("last_funding_rate")),
         "funding_interval_hours": parse_int(funding.get("funding_interval_hours")),
@@ -257,6 +259,7 @@ def collect_spot_only_snapshot(
     captured_at: str,
     *,
     conn=None,
+    fallback: FuturesFallback | None = None,
 ) -> dict[str, Any]:
     spot_pair = (token_row["spot_pair"] or f"{token_row['symbol']}USDT").upper()
     catalog_ok = client.spot_exchange_catalog_available()
@@ -333,6 +336,10 @@ def collect_spot_only_snapshot(
             snapshot = apply_funding_fallback(snapshot, previous_funding)
         elif catalog_missing:
             snapshot["snapshot_source"] = "live_no_futures_catalog"
+            if not has_futures:
+                snapshot["has_futures"] = None
+        if fallback:
+            fallback.supplement(snapshot, fut_symbol, catalog_ok=not catalog_missing)
         db.insert_snapshot(c, snapshot)
         db.mark_token_collected(c, token_id, captured_at)
         return snapshot
@@ -643,6 +650,7 @@ def backfill_spot_only_has_futures(
 
 def fetch_snapshots(
     config_path: Path | None = None, skip_events: bool = False, *, stats_out: dict | None = None,
+    repair: bool = False,
 ) -> int:
     config = load_config(config_path)
     db = get_db(config)
@@ -656,22 +664,24 @@ def fetch_snapshots(
 
     def _collection_body() -> int:
         nonlocal deadline
-        synced = sync_token_list(config_path)
         cloud = is_serverless_mode(config)
-
-        try:
-            spot_stats = sync_spot_universe(config_path)
-            if spot_stats.get("skipped") != 1:
-                logger.info("Spot universe sync: %s", spot_stats)
-        except Exception as exc:
-            logger.warning("Spot universe sync skipped: %s", exc)
-
-        with db.connect() as conn:
-            tier_updates = refresh_spot_only_tiers(conn, db, config)
-            if tier_updates:
-                logger.info("Spot-only tier refresh: updated %s tokens", tier_updates)
-
+        synced = 0 if repair else sync_token_list(config_path)
         client = BinanceClient(config)
+        client.load_spot_onboard_dates()
+        spot_ok = not cloud or client.spot_exchange_catalog_available()
+        if not repair and spot_ok:
+            try:
+                spot_stats = sync_spot_universe(config_path)
+                if spot_stats.get("skipped") != 1:
+                    logger.info("Spot universe sync: %s", spot_stats)
+            except Exception as exc:
+                logger.warning("Spot universe sync skipped: %s", exc)
+
+            with db.connect() as conn:
+                tier_updates = refresh_spot_only_tiers(conn, db, config)
+                if tier_updates:
+                    logger.info("Spot-only tier refresh: updated %s tokens", tier_updates)
+
         captured_at = now_iso()
         aborted_reason: str | None = None
         try:
@@ -690,12 +700,10 @@ def fetch_snapshots(
         if futures_ok:
             client.load_funding_intervals()
             client.load_premium_index()
-        client.load_spot_onboard_dates()
 
         with db.connect() as conn:
             bootstrap = is_in_bootstrap(conn, db, config)
             due_tokens, stats = select_tokens_for_collection(conn, db, config, bootstrap)
-            spot_ok = not cloud or client.spot_exchange_catalog_available()
             if not spot_ok:
                 before = len(due_tokens)
                 due_tokens = [
@@ -713,7 +721,12 @@ def fetch_snapshots(
                     stats["deferred_spot_rest"] = deferred
             estimate = estimate_daily_api_calls(due_tokens, config)
             previous_flags = {}
+            watched = set()
+            if cloud and (not futures_ok or repair):
+                watched = {row[0] for row in conn.execute("SELECT token_id FROM watchlist").fetchall()}
             if not futures_ok and cloud:
+                # The original due order stays intact within each priority group.
+                due_tokens.sort(key=lambda t: (t["is_spot_only"], t["id"] not in watched, t["tier"] > 0))
                 previous_flags = {
                     row["id"]: bool(row["flag"])
                     for row in conn.execute("""
@@ -723,9 +736,34 @@ def fetch_snapshots(
                     """).fetchall()
                 }
 
+            if repair:
+                # Only reobserve gaps when the Mac has direct access. Never edit the
+                # earlier cloud observation or substitute today's values into history.
+                gaps = {row[0]: row[1] for row in conn.execute("""
+                    SELECT t.id, s.has_futures FROM tokens t JOIN snapshots s
+                      ON s.token_id = t.id AND s.captured_at = t.last_collected_at
+                    WHERE t.tier < 10 AND t.is_spot_only = 0 AND (
+                        s.has_futures IS NULL OR (s.has_futures = 1 AND (
+                            s.funding_rate IS NULL OR s.futures_open_interest IS NULL OR
+                            s.futures_ls_account_ratio IS NULL OR s.futures_ls_position_ratio IS NULL)))
+                """).fetchall()} if futures_ok else {}
+                alpha = [t for t in db.get_collectible_tokens(conn) if t["id"] in gaps]
+                alpha.sort(key=lambda t: (t["id"] not in watched, t["tier"],
+                                          gaps[t["id"]] is None, t["last_collected_at"]))
+                spot = [t for t in due_tokens if t["is_spot_only"]] if spot_ok else []
+                due_tokens = alpha[:15] + spot[:5]
+                stats["due"] = len(due_tokens)
+
+        fallback = FuturesFallback() if cloud and not repair else None
+        coverage = Counter()
+        upcoming = []
+        if fallback and not futures_ok:
+            upcoming = [futures_lookup_symbol(t, list_data_for_token(list_by_alpha, t, raw_token_list))
+                        if not t["is_spot_only"] else "" for t in due_tokens]
+
         loop_start = time.monotonic()
         deadline = (
-            loop_start + cycle_timeout_minutes * 60.0
+            loop_start + (180 if repair else cycle_timeout_minutes * 60.0)
             if cycle_timeout_minutes > 0
             else None
         )
@@ -786,8 +824,8 @@ def fetch_snapshots(
 
                     # Yield a large backlog cleanly before the hard timeout. Untouched
                     # tokens remain due. Never mask an abort or a streak of failures.
-                    if (cloud and count and not consecutive_failures and deadline
-                            and cycle_timeout_minutes >= 5 and time.monotonic() >= deadline - 120):
+                    if (cloud and (count or repair) and not consecutive_failures and deadline
+                            and cycle_timeout_minutes >= 5 and time.monotonic() >= deadline - (20 if repair else 120)):
                         deferred_budget = len(due_tokens) - index
                         logger.warning("Cycle budget: leaving %s tokens due", deferred_budget)
                         break
@@ -795,9 +833,12 @@ def fetch_snapshots(
                     if int(token["is_spot_only"] or 0) == 1:
                         try:
                             with db.connect() as conn:
-                                collect_spot_only_snapshot(
-                                    db, client, token, captured_at, conn=conn
+                                spot_snapshot = collect_spot_only_snapshot(
+                                    db, client, token, captured_at, conn=conn, fallback=fallback
                                 )
+                            if cloud:
+                                observe(coverage, spot_snapshot)
+                                coverage["spot"] += 1
                             count += 1
                             consecutive_failures = 0
                         except SpotPairNotListed as exc:
@@ -843,9 +884,11 @@ def fetch_snapshots(
                             token["contract_address"],
                         )
                         fut_symbol = futures_lookup_symbol(token, list_data)
-                        has_futures = (previous_flags.get(token["id"], False)
-                                       if cloud and not futures_ok else client.has_futures(fut_symbol))
-                        if has_futures is None:
+                        if cloud and not futures_ok:
+                            has_futures = previous_flags.get(token["id"]) or None
+                        else:
+                            has_futures = client.has_futures(fut_symbol)
+                        if has_futures is None and not cloud:
                             with db.connect() as conn:
                                 prev_snap = conn.execute(
                                     """
@@ -878,6 +921,9 @@ def fetch_snapshots(
                             )
                             if cloud and not futures_ok:
                                 snapshot["snapshot_source"] = "live_no_futures_catalog"
+                            if fallback:
+                                fallback.supplement(snapshot, fut_symbol, catalog_ok=futures_ok,
+                                                    upcoming=upcoming[index + 1:index + 51])
                             if _is_graduated_alpha_style(token):
                                 snapshot = enrich_graduated_with_spot_klines(
                                     db, client, token, snapshot, conn
@@ -897,15 +943,20 @@ def fetch_snapshots(
                                 captured_at=captured_at,
                                 existing=token if cloud else None,
                             )
+                        if cloud:
+                            observe(coverage, snapshot)
                         count += 1
                         consecutive_failures = 0
                     except Exception as exc:
                         if _is_graduated_alpha_style(token):
                             try:
                                 with db.connect() as conn:
-                                    collect_spot_only_snapshot(
-                                        db, client, token, captured_at, conn=conn
+                                    spot_snapshot = collect_spot_only_snapshot(
+                                        db, client, token, captured_at, conn=conn, fallback=fallback
                                     )
+                                if cloud:
+                                    observe(coverage, spot_snapshot)
+                                    coverage["spot"] += 1
                                 count += 1
                                 consecutive_failures = 0
                                 logger.info(
@@ -958,7 +1009,7 @@ def fetch_snapshots(
                             )
                             break
 
-            if not aborted_reason:
+            if not aborted_reason and not repair:
                 with db.connect() as conn:
                     grad_stats = graduate_new_alpha_tiers(conn, db, config)
                     if grad_stats.get("graduated"):
@@ -999,17 +1050,26 @@ def fetch_snapshots(
                     )
         finally:
             client.close()
+            if fallback:
+                fallback.close()
 
         if stats_out is not None:
             stats_out.update(
                 captured_at=captured_at, due=len(due_tokens), captured=count, errors=errors,
                 deferred_spot=stats.get("deferred_spot_rest", 0), futures_ok=futures_ok,
                 spot_ok=spot_ok, abort=aborted_reason, synced=synced, deferred_budget=deferred_budget,
-                degraded=bool(not spot_ok or not futures_ok or not synced or count < len(due_tokens)),
+                coverage=dict(coverage),
+                fallback_errors=fallback.errors if fallback else 0,
+                fallback_limited=fallback.limited if fallback else 0,
+                degraded=bool(not spot_ok or not futures_ok or (not synced and not repair)
+                              or count < len(due_tokens) or coverage["unknown"]
+                              or coverage["complete_core"] < coverage["contracts"]
+                              or coverage[POSITION] < coverage["contracts"]),
             )
 
         if aborted_reason:
-            record_collector_abort(aborted_reason, count, errors, config_path)
+            if not repair:
+                record_collector_abort(aborted_reason, count, errors, config_path)
             logger.warning(
                 "Captured %s snapshots (%s errors) at %s (aborted: %s, elapsed=%.1fs)",
                 count,
