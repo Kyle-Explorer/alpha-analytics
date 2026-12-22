@@ -47,13 +47,20 @@ def _check_deadline() -> None:
         raise TimeoutError("Collector lease expired")
 
 
+class TursoReadError(ValueError):
+    """Transient dashboard transport failure, never a failed SQL statement."""
+
+
 def transient_turso_error(exc: Exception) -> bool:
     """libSQL reports Hrana transport failures and SQL errors as ValueError."""
+    if isinstance(exc, TursoReadError):
+        return True
     message = str(exc).lower()
     return isinstance(exc, ValueError) and "hrana:" in message and any(
         marker in message for marker in (
             "tls handshake eof", "connection closed before message completed",
             "connection reset by peer", "connection timed out",
+            "peer closed connection without sending tls close_notify",
         )
     )
 
@@ -91,9 +98,10 @@ class DictRow:
 class _CursorAdapter:
     """sqlite3 / libsql cursor with dict rows and iteration (libsql cursors are not iterable)."""
 
-    def __init__(self, inner: Any, *, is_remote: bool):
+    def __init__(self, inner: Any, *, is_remote: bool, retry=None):
         self._inner = inner
         self._remote = is_remote
+        self._retry = retry
 
     @property
     def lastrowid(self) -> int | None:
@@ -114,11 +122,26 @@ class _CursorAdapter:
             return DictRow(keys, row)
         return row
 
+    def _fetch(self, method):
+        # A retry may discard an incomplete first fetch. Once any row was
+        # returned to the caller, restarting this SELECT would duplicate rows.
+        while True:
+            retry, self._retry = self._retry, None
+            try:
+                return getattr(self._inner, method)()
+            except ValueError as exc:
+                if retry is None or not transient_turso_error(exc):
+                    raise
+                replacement = retry()
+                if replacement is None:
+                    raise
+                self._inner, self._retry = replacement._inner, replacement._retry
+
     def fetchone(self) -> Any:
-        return self._adapt(self._inner.fetchone())
+        return self._adapt(self._fetch("fetchone"))
 
     def fetchall(self) -> list[Any]:
-        return [self._adapt(r) for r in self._inner.fetchall()]
+        return [self._adapt(r) for r in self._fetch("fetchall")]
 
     def __iter__(self) -> Iterator[Any]:
         if not self._remote:
@@ -140,6 +163,7 @@ class SqliteConnectionWrapper:
         self.is_remote = is_remote
         self._reconnect = None
         self._read_retries = 0
+        self._statement = 0
 
     def execute(self, sql: str, params: Sequence[Any] | None = None):
         _check_deadline()
@@ -147,6 +171,7 @@ class SqliteConnectionWrapper:
             params = ()
         elif self.is_remote and not isinstance(params, tuple):
             params = tuple(params)
+        self._statement += 1
         # Any write, explicit transaction or multi-statement SQL disarms
         # reconnect for the rest of this unit of work.
         if self._reconnect and (
@@ -176,7 +201,22 @@ class SqliteConnectionWrapper:
             # The collector shares a connection across nested operations.
             # Retain its existing first-statement-only retry rule.
             self._reconnect = None
-        return _CursorAdapter(cur, is_remote=True)
+        statement = self._statement
+        reconnect = self._reconnect
+
+        def retry_fetch():
+            if (not reconnect or self._reconnect is not reconnect
+                    or self._statement != statement or not self._read_retries):
+                return None
+            self._read_retries -= 1
+            with suppress(Exception):
+                self.close()
+            time.sleep(0.2 if self._read_retries else 0.6)
+            _check_deadline()
+            self._inner = reconnect()._inner
+            return self.execute(sql, params)
+
+        return _CursorAdapter(cur, is_remote=True, retry=retry_fetch if reconnect else None)
 
     def executemany(self, sql: str, params_seq: Sequence[Sequence[Any]]):
         _check_deadline()
@@ -370,8 +410,10 @@ def managed_connection(
         conn._read_retries = 2
     try:
         yield conn
+        conn._reconnect = None
         conn.commit()
     except BaseException:
+        conn._reconnect = None
         # Cleanup on a broken transport must not mask the original error.
         with suppress(Exception):
             conn.rollback()

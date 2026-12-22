@@ -32,7 +32,8 @@ from dashboard.tabs.spot_universe import render_spot_universe_tab
 from dashboard.tabs.strategy_boards import render_strategy_boards_tab
 from dashboard.tabs.tier_management import render_tier_management_tab
 from dashboard.tabs.watchlist import render_watchlist_tab
-from db.backends import dashboard_connections, transient_turso_error
+from db.backends import TursoReadError, dashboard_connections, transient_turso_error
+from db.dashboard_reads import DashboardAccessError, dashboard_http, dashboard_read
 from db.timezone import now_datetime, parse_ts
 
 
@@ -53,18 +54,27 @@ def main() -> None:
         initial_sidebar_state="collapsed",
     )
     inject_sidebar_chrome()
+    st.title("虚拟币数据分析")
+    st.caption("覆盖 Alpha 链上、Binance 现货、手动代币 — 分级采集与单币分析")
+
     try:
-        with dashboard_connections():
+        with dashboard_connections(), dashboard_http():
             _render_dashboard()
+    except DashboardAccessError as exc:
+        st.error(f"Turso 拒绝了看板读取请求（HTTP {exc}），请检查数据库地址和访问权限。")
     except ValueError as exc:
         if not transient_turso_error(exc):
             raise
-        st.error("暂时无法连接 Turso，部分数据未加载。若刚才提交了修改，请在重连后核对保存结果。")
+        if isinstance(exc, TursoReadError):
+            st.error("Turso 读取超时或连接中断，当前没有可用的缓存。请重新连接。")
+        else:
+            st.error("暂时无法连接 Turso，部分数据未加载。若刚才提交了修改，请在重连后核对保存结果。")
         st.button("重新连接 Turso", key="retry_turso")
 
 
 def _render_dashboard() -> None:
-    db, config, labels = init_db()
+    with st.spinner("正在检查数据库…"):
+        db, config, labels = init_db()
     reads = DashboardReads(db)
     _apply_analysis_jump_from_query(db)
     strategy = config.get("strategy", {})
@@ -78,11 +88,8 @@ def _render_dashboard() -> None:
         render_sidebar_nav(page)
         show_fdv = render_sidebar_options()
 
-    st.title("虚拟币数据分析")
-    st.caption("覆盖 Alpha 链上、Binance 现货、手动代币 — 分级采集与单币分析")
-
     try:
-        with db.connect() as conn:
+        with dashboard_read(db) as conn:
             if db.uses_turso:
                 meta = dashboard_metadata(conn)
                 reads.revision = metadata_revision(meta)

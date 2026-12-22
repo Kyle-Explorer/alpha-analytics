@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import Any
 
@@ -7,6 +8,22 @@ from db.chain_utils import normalize_contract_address, validate_contract_address
 from db.timezone import now_iso
 
 DEFAULT_TIER0_COLLECT_INTERVAL_MINUTES = 15
+
+
+_ANALYSIS_FIELDS = (
+    "id", "symbol", "source_type", "is_spot_only", "offline", "is_manual",
+    "graduated_spot", "tier", "collect_interval_minutes", "spot_pair", "spot_source_kind",
+)
+
+
+def get_analysis_tokens(conn):
+    # One compact JSON array avoids Hrana's type envelope for every field.
+    columns = ", ".join(_ANALYSIS_FIELDS)
+    query, params = _token_query(columns, include_offline=True)
+    row = conn.execute(
+        f"SELECT json_group_array(json_array({columns})) FROM ({query})", params
+    ).fetchone()
+    return [dict(zip(_ANALYSIS_FIELDS, values, strict=True)) for values in json.loads(row[0])]
 
 
 def get_tokens(
@@ -17,7 +34,15 @@ def get_tokens(
     include_stock: bool = False,
     hide_zombie_archived: bool = True,
 ) -> list[sqlite3.Row]:
-    query = "SELECT * FROM tokens WHERE 1=1"
+    query, params = _token_query(
+        "*", watchlist_only, symbols, include_offline, include_stock, hide_zombie_archived,
+    )
+    return conn.execute(query, params).fetchall()
+
+
+def _token_query(columns, watchlist_only=False, symbols=None, include_offline=False,
+                 include_stock=False, hide_zombie_archived=True):
+    query = f"SELECT {columns} FROM tokens WHERE 1=1"
     params: list[Any] = []
     if not include_offline:
         query += " AND (offline = 0 OR is_manual = 1 OR COALESCE(graduated_spot, 0) = 1)"
@@ -39,8 +64,7 @@ def get_tokens(
         placeholders = ",".join("?" * len(symbols))
         query += f" AND symbol IN ({placeholders})"
         params.extend(symbols)
-    query += " ORDER BY symbol"
-    return conn.execute(query, params).fetchall()
+    return query + " ORDER BY symbol", params
 
 
 def get_token_counts(conn: sqlite3.Connection) -> dict[str, int]:

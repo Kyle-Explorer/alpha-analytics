@@ -18,6 +18,7 @@ from typing import Any, Iterator
 import yaml
 
 from db import enrichment
+from db.dashboard_reads import DashboardQueryError, dashboard_read
 from db.migrate import migrate_schema
 from db.repositories import ahr999 as ahr999_repo
 from db.repositories import events as events_repo
@@ -232,14 +233,14 @@ class Database:
             stamp = hashlib.sha256(
                 sql.encode() + Path(__file__).with_name("migrate.py").read_bytes()
             ).hexdigest()
-            with self.connect() as conn:
+            with dashboard_read(self) as conn:
                 try:
                     ready = conn.execute(
                         "SELECT 1 FROM app_meta, pragma_schema_version "
                         "WHERE key = 'dashboard_schema_stamp' AND value = ? || ':' || schema_version",
                         (stamp,),
                     ).fetchone()
-                except ValueError as exc:
+                except (ValueError, DashboardQueryError) as exc:
                     message = str(exc).lower()
                     if "no such table: pragma_schema_version" in message:
                         stamp = None
@@ -419,6 +420,9 @@ class Database:
             hide_zombie_archived=hide_zombie_archived,
         )
 
+    def get_analysis_tokens(self, conn):
+        return token_repo.get_analysis_tokens(conn)
+
     def get_token_counts(self, conn: sqlite3.Connection) -> dict[str, int]:
         return token_repo.get_token_counts(conn)
 
@@ -522,9 +526,10 @@ class Database:
         *,
         since_days: int | None = None,
         limit: int = 500,
+        chart_days: int | None = None,
     ) -> list[dict[str, Any]]:
         return snapshot_repo.get_futures_metric_history(
-            conn, token_id, since_days=since_days, limit=limit
+            conn, token_id, since_days=since_days, limit=limit, chart_days=chart_days
         )
 
 
@@ -543,9 +548,10 @@ class Database:
         since_days: int | None = None,
         *,
         token=None,
+        chart_days: int | None = None,
     ) -> list[sqlite3.Row]:
         return snapshot_repo.get_snapshot_history(
-            conn, token_id, limit=limit, since_days=since_days, token=token
+            conn, token_id, limit=limit, since_days=since_days, token=token, chart_days=chart_days
         )
 
     def get_events_for_token(
