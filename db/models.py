@@ -7,7 +7,6 @@ code. Leaving Alpha is modeled with ``offline=1`` (soft hide); historical
 snapshots and events are kept for re-list reference.
 """
 
-import hashlib
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -18,7 +17,6 @@ from typing import Any, Iterator
 import yaml
 
 from db import enrichment
-from db.dashboard_reads import DashboardQueryError, dashboard_read
 from db.migrate import migrate_schema
 from db.repositories import ahr999 as ahr999_repo
 from db.repositories import events as events_repo
@@ -220,47 +218,22 @@ class Database:
             yield conn  # type: ignore[misc]
 
     def init_schema(self, *, dashboard: bool = False) -> None:
+        # The cloud collector owns migrations. A dashboard must be able to
+        # open an existing database without DDL, write access or a local stamp.
+        # Never mark it initialized on behalf of a later collector in this process.
+        if dashboard and self.uses_turso:
+            return
         key = schema_init_key(self.db_path, self.turso_url, self.turso_auth_token)
         if key in Database._initialized_paths:
             return
         sql = SCHEMA_PATH.read_text(encoding="utf-8")
         remote = self.uses_turso
         sql = prepare_schema_script(sql, is_remote=remote)
-        stamp = None
-        if remote and dashboard:
-            # Only skip a previously completed dashboard bootstrap, and only
-            # while both the migration sources and the remote DDL are unchanged.
-            stamp = hashlib.sha256(
-                sql.encode() + Path(__file__).with_name("migrate.py").read_bytes()
-            ).hexdigest()
-            with dashboard_read(self) as conn:
-                try:
-                    ready = conn.execute(
-                        "SELECT 1 FROM app_meta, pragma_schema_version "
-                        "WHERE key = 'dashboard_schema_stamp' AND value = ? || ':' || schema_version",
-                        (stamp,),
-                    ).fetchone()
-                except (ValueError, DashboardQueryError) as exc:
-                    message = str(exc).lower()
-                    if "no such table: pragma_schema_version" in message:
-                        stamp = None
-                    elif "no such table: app_meta" not in message:
-                        raise
-                    ready = None
-            if ready:
-                Database._initialized_paths.add(key)
-                return
         with self.connect() as conn:
             if remote:
                 conn.execute("PRAGMA foreign_keys = ON")
             conn.executescript(sql)
             migrate_schema(conn)
-            if stamp:
-                conn.execute(
-                    "INSERT OR REPLACE INTO app_meta(key, value) "
-                    "SELECT 'dashboard_schema_stamp', ? || ':' || schema_version FROM pragma_schema_version",
-                    (stamp,),
-                )
         Database._initialized_paths.add(key)
 
     def get_json_meta(self, conn: sqlite3.Connection, key: str) -> dict[str, Any] | None:

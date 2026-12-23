@@ -33,7 +33,7 @@ from dashboard.tabs.strategy_boards import render_strategy_boards_tab
 from dashboard.tabs.tier_management import render_tier_management_tab
 from dashboard.tabs.watchlist import render_watchlist_tab
 from db.backends import TursoReadError, dashboard_connections, transient_turso_error
-from db.dashboard_reads import DashboardAccessError, dashboard_http, dashboard_read
+from db.dashboard_reads import DashboardAccessError, DashboardQueryError, dashboard_http, dashboard_read
 from db.timezone import now_datetime, parse_ts
 
 
@@ -60,6 +60,11 @@ def main() -> None:
     try:
         with dashboard_connections(), dashboard_http():
             _render_dashboard()
+    except DashboardQueryError as exc:
+        if not any(part in str(exc).lower() for part in ("no such table", "no such column")):
+            raise
+        st.error("Turso 缺少看板所需的表或字段。请核对数据库地址和采集端的初始化或迁移结果。")
+        st.button("重新连接 Turso", key="retry_turso")
     except DashboardAccessError as exc:
         st.error(f"Turso 拒绝了看板读取请求（HTTP {exc}），请检查数据库地址和访问权限。")
     except ValueError as exc:
@@ -73,8 +78,7 @@ def main() -> None:
 
 
 def _render_dashboard() -> None:
-    with st.spinner("正在检查数据库…"):
-        db, config, labels = init_db()
+    db, config, labels = init_db()
     reads = DashboardReads(db)
     _apply_analysis_jump_from_query(db)
     strategy = config.get("strategy", {})
@@ -89,7 +93,7 @@ def _render_dashboard() -> None:
         show_fdv = render_sidebar_options()
 
     try:
-        with dashboard_read(db) as conn:
+        with st.spinner("正在读取采集状态…"), dashboard_read(db) as conn:
             if db.uses_turso:
                 meta = dashboard_metadata(conn)
                 reads.revision = metadata_revision(meta)

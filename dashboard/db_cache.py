@@ -47,7 +47,7 @@ def db_cache_revision(db: Database) -> int:
 def cached_overview_list(revision: int, db_path: str, *, remote: bool) -> list[dict[str, Any]]:
     del revision
     del remote
-    db = get_db(load_config())
+    db = get_db(load_config(), dashboard=True)
     with db.connect() as conn:
         return db.get_overview_list(conn)
 
@@ -56,7 +56,7 @@ def cached_overview_list(revision: int, db_path: str, *, remote: bool) -> list[d
 def cached_token_counts(revision: int, db_path: str, *, remote: bool) -> dict[str, int]:
     del revision
     del remote
-    db = get_db(load_config())
+    db = get_db(load_config(), dashboard=True)
     with db.connect() as conn:
         return db.get_token_counts(conn)
 
@@ -72,7 +72,7 @@ def cached_harvest_board(
 ) -> list[dict[str, Any]]:
     del revision
     del remote
-    db = get_db(load_config())
+    db = get_db(load_config(), dashboard=True)
     with db.connect() as conn:
         rows = get_harvest_board(conn, board_key, top10_min)
         return db.enrich_table_rows(conn, rows)
@@ -88,7 +88,7 @@ def cached_spot_universe_overview(
 ) -> list[dict[str, Any]]:
     del revision
     del remote
-    db = get_db(load_config())
+    db = get_db(load_config(), dashboard=True)
     with db.connect() as conn:
         return db.get_spot_universe_overview_list(conn, limit=limit)
 
@@ -99,7 +99,7 @@ def cached_recent_listings(
 ) -> list[dict[str, Any]]:
     del revision
     del remote
-    db = get_db(load_config())
+    db = get_db(load_config(), dashboard=True)
     with db.connect() as conn:
         return db.get_recent_listings(conn, since_iso)
 
