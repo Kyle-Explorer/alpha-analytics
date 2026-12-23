@@ -77,7 +77,7 @@ def dashboard(tmp_path, monkeypatch):
                                           market_cap=1000, top10_pct=95.0, has_futures=1,
                                           funding_rate=0.0001, holders=100))
     monkeypatch.setattr(bootstrap, "init_db", lambda: (db, {}, load_labels()))
-    monkeypatch.setattr(db_cache, "get_db", lambda _: db)
+    monkeypatch.setattr(db_cache, "get_db", lambda _, *, dashboard: db)
     monkeypatch.setattr(db_cache, "load_config", lambda: {})
     return db, faults
 
@@ -264,25 +264,33 @@ def test_fast_read_expiry_and_isolation(dashboard, monkeypatch):
     assert get(1) is not current
 
 
-def test_dashboard_schema_requires_completed_migration_and_matching_ddl(dashboard):
+def test_dashboard_startup_never_migrates_cloud_database(dashboard):
     db, faults = dashboard
     key = backends.schema_init_key(db.db_path, db.turso_url, db.turso_auth_token)
+    Database._initialized_paths.discard(key)
+    faults.queries.clear()
+    before = faults.opens
+    db.init_schema(dashboard=True)
+    assert faults.opens == before and not faults.queries
+    assert key not in Database._initialized_paths
+    db.init_schema()
+    assert faults.queries and key in Database._initialized_paths
 
-    def start():
-        Database._initialized_paths.discard(key)
-        faults.queries.clear()
-        db.init_schema(dashboard=True)
-        return len(faults.queries)
 
-    assert start() > 1
-    assert start() == 1
+def test_local_dashboard_can_still_initialize_sqlite(tmp_path):
+    db = Database(tmp_path / "local.db")
+    db.init_schema(dashboard=True)
     with db.connect() as conn:
-        conn.execute("CREATE TABLE ddl_changed (id INTEGER)")
-    assert start() > 1
-    assert start() == 1
-    with db.connect() as conn:
-        db.set_meta(conn, "dashboard_schema_stamp", "old")
-    assert start() > 1
+        assert db.get_tokens(conn) == []
+
+
+def test_unavailable_notes_do_not_break_the_chart(dashboard):
+    _, faults = dashboard
+    faults.match = "FROM token_notes"
+    faults.remaining = 3
+    app = AppTest.from_file(str(APP), default_timeout=30).run()
+    assert not app.exception and not app.error and app.get("plotly_chart")
+    assert any("笔记和提醒" in item.value for item in app.warning)
 
 
 def test_render_connections_only_reuse_idle_matching_handles(dashboard):
@@ -363,6 +371,12 @@ def test_compact_picker_and_inactive_window(dashboard):
 def test_dashboard_http_timeout_and_recovery(dashboard, monkeypatch):
     db, faults = dashboard
     db.turso_url = "libsql://fixture-only.turso.io"
+    # Exercise the actual dashboard bootstrap on a migrated database without
+    # a dashboard_schema_stamp. The old path attempted native DDL here.
+    from db.models import get_db
+    cfg = {"database": {"path": str(db.db_path), "turso_url": db.turso_url,
+                        "turso_auth_token": db.turso_auth_token}}
+    monkeypatch.setattr(bootstrap, "init_db", lambda: (get_db(cfg, dashboard=True), cfg, load_labels()))
     mode = ["stall"]
     queries = []
 
@@ -414,6 +428,8 @@ def test_dashboard_http_timeout_and_recovery(dashboard, monkeypatch):
     assert not app.exception and app.get("plotly_chart") and not app.error
     assert sum("json_group_array" in q for q in queries) == 3
     assert any("FROM snapshots" in q for q in queries)
+    assert any("FROM token_notes" in q for q in queries)
+    assert not any("dashboard_schema_stamp" in q for q in queries)
     app.radio(key="analysis_time_range").set_value("2h").run()
     assert not app.exception and app.get("plotly_chart")
     assert any("FROM snapshots" in sql and "captured_at >= ?" in sql for sql in faults.queries)

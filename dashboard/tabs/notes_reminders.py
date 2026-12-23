@@ -4,6 +4,8 @@ from typing import Any
 
 import streamlit as st
 
+from db.backends import transient_turso_error
+from db.dashboard_reads import dashboard_read
 from db.repositories import notes as notes_repo
 from notes.reminder_parser import format_condition_summary, parse_note_to_reminder_drafts
 
@@ -95,9 +97,15 @@ def render_notes_and_reminders(
                     st.success("已保存笔记。未识别出提醒条件，可手动补充或改写笔记。")
                 st.rerun()
 
-    with db.connect() as conn:
-        all_notes = db.get_notes_for_token(conn, token_id, include_archived=True)
-        reminders = db.get_reminders_for_token(conn, token_id, include_completed=True)
+    try:
+        with dashboard_read(db) as conn:
+            all_notes = db.get_notes_for_token(conn, token_id, include_archived=True)
+            reminders = db.get_reminders_for_token(conn, token_id, include_completed=True)
+    except ValueError as exc:
+        if not db.uses_turso or not transient_turso_error(exc):
+            raise
+        st.warning("笔记和提醒暂时无法读取，请稍后刷新。")
+        return
 
     if reminders:
         st.markdown("#### 提醒事项")
